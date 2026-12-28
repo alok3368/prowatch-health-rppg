@@ -46,6 +46,7 @@
   .chip { display:inline-flex; align-items:center; gap:8px; padding:8px 12px; border-radius:999px; font-size:15px; font-weight:600; }
   .chip.good { background:#123726; color:#7cf0b4; }
   .chip.bad { background:#3a1c1f; color:#ffb4b4; }
+  .chip.warn { background:#3a2f14; color:#ffd98a; }
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:16px 0; }
   .stat { background:var(--card); border:1px solid #222a33; border-radius:12px; padding:10px 12px; }
   .stat .k { font-size:12.5px; color:var(--ink2); }
@@ -142,9 +143,10 @@ function reflectIndex(i, n) {
   return k < n ? k : period - k;
 }
 
-// Remove a moving-average baseline (~1 s window).
+// Remove a slow baseline with a 4 s moving average. The window must be long: a 1 s
+// average has a null at 1 Hz and 2 Hz, which would delete a 60 or 120 bpm pulse.
 function detrend(x, fs) {
-  const n = x.length, w = Math.max(3, Math.round(fs));
+  const n = x.length, w = Math.max(3, Math.round(4 * fs));
   const ps = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) ps[i + 1] = ps[i] + x[i];
   const half = Math.floor(w / 2), out = new Float64Array(n);
@@ -257,20 +259,24 @@ function magAt(mag, df, f) {
   return mag[i] * (1 - t) + mag[i + 1] * t;
 }
 
-// Rate from the spectrum, with a harmonic-sum score so the fundamental wins.
-function estimateBPM(x, fs, opts = {}) {
+// Peak of a spectrum, with a harmonic-sum score so the fundamental wins.
+function peakFromSpectrum(mag, df, opts = {}) {
   const lo = opts.lo || 0.7, hi = opts.hi || 3.0;
-  const { mag, df } = spectrum(x, fs);
   const i0 = Math.max(1, Math.ceil(lo / df)), i1 = Math.min(mag.length - 1, Math.floor(hi / df));
-  let bestF = 0, bestScore = -1, bestMag = 0;
+  if (i1 <= i0) return { bpm: 0, freq: 0, snrDb: -99, prominence: 0, peakMag: 0 };
+  const magAt = (f) => {
+    const x = f / df;
+    if (x < 0 || x >= mag.length - 1) return 0;
+    const i = Math.floor(x), t = x - i;
+    return mag[i] * (1 - t) + mag[i + 1] * t;
+  };
+  let bestF = 0, bestScore = -1;
   for (let i = i0; i <= i1; i++) {
     const f = i * df;
-    const score = mag[i] + 0.5 * magAt(mag, df, 2 * f);
-    if (score > bestScore) { bestScore = score; bestF = f; bestMag = mag[i]; }
+    const score = mag[i] + 0.5 * magAt(2 * f);
+    if (score > bestScore) { bestScore = score; bestF = f; }
   }
-  if (bestF <= 0) return { bpm: 0, freq: 0, snrDb: -99, peakMag: 0 };
-  // parabolic refinement on the score curve around the peak
-  const at = (f) => magAt(mag, df, f) + 0.5 * magAt(mag, df, 2 * f);
+  const at = (f) => magAt(f) + 0.5 * magAt(2 * f);
   const d = df * 0.5, yl = at(bestF - d), yc = at(bestF), yr = at(bestF + d);
   const denom = (yl - 2 * yc + yr);
   let f = bestF;
@@ -278,17 +284,81 @@ function estimateBPM(x, fs, opts = {}) {
     const delta = 0.5 * (yl - yr) / denom;
     if (Math.abs(delta) <= 1) f = bestF + delta * d;
   }
-  // SNR: power around the peak and its second harmonic vs the rest of the band
+  // robust noise floor: the median bin in the band, so one strong bin cannot inflate it
+  const band = [];
+  for (let i = i0; i <= i1; i++) band.push(mag[i] * mag[i]);
+  band.sort((a, c) => a - c);
+  const floorPow = Math.max(band[Math.floor(band.length / 2)], 1e-12);
+  const peakPow = Math.max(at(f) * at(f), 1e-12);
+  const prominence = peakPow / floorPow;
+  // SNR: power near the peak and its harmonic against the rest of the band
   let bandPow = 0, sigPow = 0;
-  const band = (freq) => freq >= lo && freq <= hi;
   for (let i = i0; i <= i1; i++) {
     const fi = i * df, p = mag[i] * mag[i];
     bandPow += p;
-    if (Math.abs(fi - f) <= 0.2 || (band(2 * f) && Math.abs(fi - 2 * f) <= 0.2)) sigPow += p;
+    if (Math.abs(fi - f) <= 0.2 || (2 * f >= lo && 2 * f <= hi && Math.abs(fi - 2 * f) <= 0.2)) sigPow += p;
   }
-  const noisePow = Math.max(bandPow - sigPow, 1e-12);
-  const snrDb = 10 * Math.log10(Math.max(sigPow, 1e-12) / noisePow);
-  return { bpm: f * 60, freq: f, snrDb, peakMag: bestMag, bandPow };
+  const snrDb = 10 * Math.log10(Math.max(sigPow, 1e-12) / Math.max(bandPow - sigPow, 1e-12));
+  return { bpm: f * 60, freq: f, snrDb, prominence, peakMag: at(f) };
+}
+
+// Rate from one signal, with a harmonic-sum score so the fundamental wins.
+function estimateBPM(x, fs, opts = {}) {
+  const { mag, df } = spectrum(x, fs);
+  return peakFromSpectrum(mag, df, opts);
+}
+
+// Rate from the autocorrelation of the band-passed signal: integrates over the whole
+// window, so a steady weak pulse still shows a clear period.
+function estimateByAutocorr(x, fs, opts = {}) {
+  const lo = opts.lo || 0.7, hi = opts.hi || 3.0;
+  const n = x.length;
+  if (n < fs * 3) return { bpm: 0, lag: 0, clarity: 0 };
+  const nfft = nextPow2(n * 2);
+  const re = new Float64Array(nfft), im = new Float64Array(nfft);
+  for (let i = 0; i < n; i++) re[i] = x[i];
+  fft(re, im);
+  for (let i = 0; i < nfft; i++) { const p = re[i] * re[i] + im[i] * im[i]; re[i] = p; im[i] = 0; }
+  ifft(re, im);
+  const acf = re;
+  const zero = acf[0] || 1e-12;
+  const minLag = Math.max(2, Math.floor(fs / hi)), maxLag = Math.min(n - 2, Math.ceil(fs / lo));
+  let best = minLag, bestVal = -Infinity;
+  for (let l = minLag; l <= maxLag; l++) {
+    const v = acf[l] / zero;
+    if (v > bestVal) { bestVal = v; best = l; }
+  }
+  let lag = best;
+  const a = acf[best - 1], b = acf[best], c = acf[best + 1];
+  const den = a - 2 * b + c;
+  if (Math.abs(den) > 1e-12) lag = best + Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den));
+  return { bpm: 60 * fs / lag, lag, clarity: bestVal };
+}
+
+// Median spectrum over overlapping windows: a steady pulse survives, noise does not.
+function medianSpectrum(x, fs, winSec, stepSec) {
+  const W = Math.round(winSec * fs), S = Math.max(1, Math.round(stepSec * fs));
+  const rows = [];
+  let df = 0;
+  for (let s = 0; s + W <= x.length; s += S) {
+    const sp = spectrum(x.subarray(s, s + W), fs);
+    df = sp.df;
+    rows.push(sp.mag);
+  }
+  if (!rows.length) {
+    const sp = spectrum(x, fs);
+    return { mag: sp.mag, df: sp.df, count: 0, starts: [] };
+  }
+  const len = rows[0].length;
+  const mag = new Float64Array(len);
+  const buf = new Float64Array(rows.length);
+  for (let i = 0; i < len; i++) {
+    for (let k = 0; k < rows.length; k++) buf[k] = rows[k][i];
+    const sorted = Array.from(buf).sort((a, b) => a - b);
+    mag[i] = sorted[Math.floor(sorted.length / 2)];
+  }
+  const starts = rows.map((_, i) => i * stepSec);
+  return { mag, df, count: rows.length, starts };
 }
 
 // Beat times from the band-passed pulse. The spectrum gives the rate; the peaks only
@@ -359,13 +429,42 @@ function resample(t, v, grid) {
   return out;
 }
 
+// Median helper.
+function median(a) {
+  if (!a.length) return 0;
+  const s = Array.from(a).sort((x, y) => x - y);
+  return s[Math.floor(s.length / 2)];
+}
+
+// Do the forehead and both cheeks carry the same wave? A real pulse does; sensor
+// noise and camera auto-correction do not.
+function roiCoherence(roiSignals, fs, f0) {
+  const lo = Math.max(0.7, f0 * 0.8), hi = Math.min(3.0, f0 * 1.25);
+  const banded = roiSignals.map(s => bandpass(detrend(s, fs), fs, lo, hi));
+  const pairs = [];
+  for (let i = 0; i < banded.length; i++) {
+    for (let j = i + 1; j < banded.length; j++) {
+      const a = banded[i], b = banded[j];
+      const n = Math.min(a.length, b.length);
+      let ma = 0, mb = 0;
+      for (let k = 0; k < n; k++) { ma += a[k]; mb += b[k]; }
+      ma /= n; mb /= n;
+      let num = 0, da = 0, db = 0;
+      for (let k = 0; k < n; k++) { const x = a[k] - ma, y = b[k] - mb; num += x * y; da += x * x; db += y * y; }
+      const den = Math.sqrt(da * db);
+      if (den > 1e-12) pairs.push(num / den);
+    }
+  }
+  return pairs.length ? pairs.reduce((s, v) => s + v, 0) / pairs.length : 0;
+}
+
 // Full analysis of one take.
 // samples: { t: seconds[], r: [], g: [], b: [], face: [{x,y,w,h}|null], lum: [] }
+// opts: { totalFrames, faceMode: 'ready'|'failed'|'loading', locked: bool }
 function analyseSamples(samples, opts = {}) {
   const { t, r, g, b, face = [], lum = [] } = samples;
-  // opts.totalFrames: frames seen by the camera, when a frame without a face is not recorded.
   const n = t.length;
-  if (n < 30) return { ok: false, reason: 'too_short', frames: n };
+  if (n < 30) return { ok: false, verdict: 'retake', problems: ['short'], notes: [], frames: n, duration: 0, snrDb: 0, bpmPos: 0, bpmChrom: 0, rmssd: null, beats: 0, coverage: 0, agreement: 0, snrMedian: 0, fs: 30, signal: [] };
   const duration = t[n - 1] - t[0];
   const dts = [];
   for (let i = 1; i < n; i++) dts.push(t[i] - t[i - 1]);
@@ -401,39 +500,108 @@ function analyseSamples(samples, opts = {}) {
   const R = resample(t, r, grid), G = resample(t, g, grid), B = resample(t, b, grid);
   const fsUsed = 1 / step;
 
+  // A phone camera corrects exposure and white balance while it records. Those steps
+  // land inside the pulse band, so mark the seconds where the level jumps and let the
+  // window choice avoid them.
+  const blockLen = Math.max(4, Math.round(fsUsed));
+  const dc = [];
+  for (let s = 0; s + blockLen <= R.length; s += blockLen) {
+    let m = 0;
+    for (let i = s; i < s + blockLen; i++) m += R[i] + G[i] + B[i];
+    dc.push(m / (blockLen * 3));
+  }
+  const unstable = new Set();
+  for (let i = 1; i < dc.length; i++) {
+    const rel = Math.abs(dc[i] - dc[i - 1]) / Math.max(1e-6, dc[i - 1]);
+    if (rel > 0.012) { unstable.add(i - 1); unstable.add(i); }
+  }
+
+  // per-region signals, for the coherence check
+  const roiSignals = [];
+  if (Array.isArray(opts.rois) && opts.rois.length >= 2) {
+    for (const roi of opts.rois) {
+      if (!roi || !roi.r || roi.r.length < 10) continue;
+      const rr = resample(t, roi.r, grid), gg = resample(t, roi.g, grid), bb = resample(t, roi.b, grid);
+      roiSignals.push(pos(rr, gg, bb, fsUsed));
+    }
+  }
   const posRaw = pos(R, G, B, fsUsed);
   const posSig = bandpass(detrend(posRaw, fsUsed), fsUsed, 0.7, 3.0);
   const chromSig = bandpass(detrend(chrom(R, G, B), fsUsed), fsUsed, 0.7, 3.0);
 
-  const p1 = estimateBPM(posSig, fsUsed);
-  const p2 = estimateBPM(chromSig, fsUsed);
-  // Beat timing from a narrow band around the detected rate, so the dicrotic notch
-  // and harmonics cannot create false beats.
-  const f0 = p1.bpm / 60;
-  const beatSig = bandpass(detrend(posRaw, fsUsed), fsUsed, Math.max(0.7, f0 * 0.6), Math.min(3.0, f0 * 1.6));
-  const peaks = findPeaks(beatSig, fsUsed, { expectedBpm: p1.bpm, minBpm: p1.bpm * 0.7, maxBpm: p1.bpm * 1.4 });
+  // Overlapping sub-windows, combined into a median spectrum. A pulse that is weak but
+  // steady keeps its peak across windows; noise and camera auto-correction do not.
+  const winSec = Math.min(12, Math.max(7, duration / 3));
+  const stepSec = 2;
+  const posSpec = medianSpectrum(posSig, fsUsed, winSec, stepSec);
+  const chromSpec = medianSpectrum(chromSig, fsUsed, winSec, stepSec);
+
+  // AGC / white-balance steps poison individual windows: find them and re-run the
+  // median spectrum on the longest stretch that avoids them.
+  let maskStart = 0, maskEnd = posSig.length / fsUsed, masked = 0;
+  if (unstable.size) {
+    const bad = Array.from(unstable).sort((a, b) => a - b);
+    let bestStart = 0, bestLen = 0, runStart = 0;
+    for (const b of bad) {
+      if (b - runStart > bestLen) { bestLen = b - runStart; bestStart = runStart; }
+      runStart = b + 1;
+    }
+    if (maskEnd - runStart > bestLen) { bestLen = maskEnd - runStart; bestStart = runStart; }
+    masked = bad.length;
+    if (bestLen >= 16) { maskStart = bestStart; maskEnd = bestStart + bestLen; }
+  }
+  const segFrom = Math.round(maskStart * fsUsed), segTo = Math.min(posSig.length, Math.round(maskEnd * fsUsed));
+  const segPos = posSig.subarray(segFrom, segTo), segChrom = chromSig.subarray(segFrom, segTo);
+  const useSpecPos = medianSpectrum(segPos, fsUsed, Math.min(winSec, (segTo - segFrom) / fsUsed), stepSec);
+  const useSpecChrom = medianSpectrum(segChrom, fsUsed, Math.min(winSec, (segTo - segFrom) / fsUsed), stepSec);
+
+  const estPos = peakFromSpectrum(useSpecPos.mag, useSpecPos.df, { lo: 0.7, hi: 3.0 });
+  const estChrom = peakFromSpectrum(useSpecChrom.mag, useSpecChrom.df, { lo: 0.7, hi: 3.0 });
+
+  // agreement: how many single windows land within 5 bpm of the median estimate
+  const single = [];
+  const W1 = Math.round(winSec * fsUsed), S1 = Math.round(stepSec * fsUsed);
+  for (let s = segFrom; s + W1 <= segTo; s += S1) {
+    single.push(estimateBPM(posSig.subarray(s, s + W1), fsUsed).bpm);
+  }
+  const bpmMedian = estPos.bpm;
+  const agreement = single.length ? single.filter(v => Math.abs(v - bpmMedian) <= 5).length / single.length : 0;
+  const snrMedian = estPos.snrDb;
+  const prominence = estPos.prominence;
+
+  const f0 = Math.max(0.7, bpmMedian / 60);
+  const beatSig = bandpass(detrend(posRaw.subarray(segFrom, segTo), fsUsed), fsUsed, Math.max(0.7, f0 * 0.6), Math.min(3.0, f0 * 1.6));
+  const peaks = findPeaks(beatSig, fsUsed, { expectedBpm: bpmMedian, minBpm: bpmMedian * 0.7, maxBpm: bpmMedian * 1.4 });
   const hrv = rmssd(peaks, fsUsed);
 
-  // Decide what we can honestly say. A failed face detector is a caveat, not a
-  // verdict: the guided centre box still held the face. Losing the face most of the
-  // time, with the detector working, is a retake.
   const problems = [], notes = [];
   const faceMode = opts.faceMode || 'ready';
-  if (duration < 18) problems.push('short');
-  // No face at all for the whole take is a caveat, not a verdict: the reading then
-  // came from the guided box, and the motion, light and SNR checks still police it.
+  if (duration < 20) problems.push('short');
   if (faceMode === 'ready' && coverage > 0 && coverage < 0.5) problems.push('face');
   if (faceMode !== 'ready' || coverage === 0) notes.push('no_face_detect');
   else if (coverage < 0.85) notes.push('partial_face');
   if (jitter > 0.02 || scaleChange > 0.02) problems.push('motion');
   if (lumSwing > 0.12) problems.push('light');
-  if (p1.snrDb < 2.0) problems.push('weak');
-  const disagree = Math.abs(p1.bpm - p2.bpm) > 8;
-  if (disagree) problems.push('disagree');
+  if (opts.locked === false) notes.push('not_locked');
 
-  const ok = problems.length === 0;
+  const bpmChromMedian = estChrom.bpm;
+  const coherence = roiSignals.length >= 2
+    ? roiCoherence(roiSignals.map(s => s.subarray(segFrom, segTo)), fsUsed, Math.max(0.7, bpmMedian / 60))
+    : null;
+  const acf = estimateByAutocorr(segPos, fsUsed, { lo: 0.7, hi: 3.0 });
+  const methodGap = Math.abs(acf.bpm - bpmMedian);
+  let verdict = 'retake';
+  if (!problems.length) {
+    const chromAgrees = Math.abs(bpmMedian - bpmChromMedian) <= 8;
+    const coherent = coherence === null ? true : coherence >= 0.3;
+    const methodsAgree = methodGap <= 6;
+    if (snrMedian >= 2.5 && prominence >= 15 && agreement >= 0.6 && chromAgrees && methodsAgree && coherent) verdict = 'good';
+    else if (snrMedian >= 0.2 && prominence >= 6 && agreement >= 0.4 && coherent) verdict = 'fair';
+  }
+
   return {
-    ok,
+    ok: verdict === 'good',
+    verdict,
     problems,
     notes,
     frames: n,
@@ -443,22 +611,29 @@ function analyseSamples(samples, opts = {}) {
     jitter,
     scaleChange,
     lumSwing,
-    bpmPos: p1.bpm,
-    bpmChrom: p2.bpm,
-    snrDb: p1.snrDb,
-    snrChromDb: p2.snrDb,
+    bpmPos: bpmMedian,
+    bpmChrom: bpmChromMedian,
+    snrDb: snrMedian,
+    agreement,
+    snrMedian,
+    prominence,
+    coherence,
+    acfBpm: acf.bpm,
+    methodGap,
+    subWindows: single.length,
+    unstableSeconds: masked,
+    analysisWindow: [maskStart, Math.min(maskEnd, duration)],
     beats: hrv.beats,
-    rmssd: ok && hrv.rmssd !== null && p1.snrDb >= 3 ? Math.round(hrv.rmssd) : null,
+    rmssd: verdict === 'good' && hrv.rmssd !== null && snrMedian >= 5 ? Math.round(hrv.rmssd) : null,
     rmssdRaw: hrv.rmssd,
-    signal: Array.from(posSig),
-    chromSignal: Array.from(chromSig),
+    signal: Array.from(bandpass(detrend(posRaw, fsUsed), fsUsed, 0.7, 3.0)),
     grid,
   };
 }
 
 
 const $ = (id) => document.getElementById(id);
-const DURATION = 30;
+const DURATION = 45;
 const GUIDE = { x: 0.20, y: 0.06, w: 0.60, h: 0.86 };
 const FALLBACK_BOX = { x: 0.22, y: 0.10, w: 0.56, h: 0.80 };
 const SAMPLE_W = 160, SAMPLE_H = 120;
@@ -526,20 +701,23 @@ function roiRects(b) {
 function sampleRGB(b) {
   const img = offCtx.getImageData(0, 0, SAMPLE_W, SAMPLE_H).data;
   let R = 0, G = 0, B = 0, n = 0, L = 0;
+  const rois = [];
   for (const r of roiRects(b)) {
+    let rr = 0, rg = 0, rb = 0, rn = 0;
     for (let y = r.y; y < Math.min(SAMPLE_H, r.y + r.h); y++) {
       const row = y * SAMPLE_W;
       for (let x = r.x; x < Math.min(SAMPLE_W, r.x + r.w); x++) {
         const i = (row + x) * 4;
-        R += img[i]; G += img[i + 1]; B += img[i + 2]; n++;
+        rr += img[i]; rg += img[i + 1]; rb += img[i + 2]; rn++;
       }
     }
+    if (rn) { rois.push({ r: rr / rn, g: rg / rn, b: rb / rn }); R += rr; G += rg; B += rb; n += rn; }
   }
   if (!n) return null;
   R /= n; G /= n; B /= n;
   // rough luminance of the whole frame, for the lighting-swing check
   for (let i = 0; i < img.length; i += 4 * 37) L += 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
-  return { r: R, g: G, b: B, lum: L / Math.ceil(img.length / (4 * 37)) };
+  return { r: R, g: G, b: B, lum: L / Math.ceil(img.length / (4 * 37)), rois };
 }
 
 function fitCanvas(c) {
@@ -637,9 +815,19 @@ function tick() {
   if (rgb) {
     samples.t.push(t); samples.r.push(rgb.r); samples.g.push(rgb.g); samples.b.push(rgb.b);
     samples.face.push(detBox); samples.lum.push(rgb.lum);
+    const rois = rgb.rois || [];
+    for (let k = 0; k < 3; k++) {
+      const src = rois[k] || { r: rgb.r, g: rgb.g, b: rgb.b };
+      samples.rois[k].push({ r: src.r, g: src.g, b: src.b });
+    }
   }
   frameCount++;
 
+  if (lockState.locked && t > 2 && t < 2.4) {
+    const recent = samples.lum.slice(-30);
+    const m = recent.reduce((a, v) => a + v, 0) / Math.max(1, recent.length);
+    if (m < 28 || m > 232) unlockCamera(stream);
+  }
   const q = liveQuality();
   drawOverlay(q === 'good' ? 'good' : q === 'wait' ? 'wait' : 'warn');
   if (t - lastWaveAt > 0.35 && samples.t.length > 60) {
@@ -666,6 +854,41 @@ function tick() {
   rafId = requestAnimationFrame(tick);
 }
 
+let lockState = { locked: false, detail: '' };
+
+// Ask the camera to stop correcting exposure, white balance and focus while we record.
+// Those corrections cancel out the colour change the pulse lives in.
+async function lockCamera(stream) {
+  const track = stream.getVideoTracks()[0];
+  if (!track || !track.applyConstraints) { lockState = { locked: false, detail: 'unsupported' }; return; }
+  let caps = {}, settings = {};
+  try { caps = track.getCapabilities ? track.getCapabilities() : {}; } catch (e) {}
+  try { settings = track.getSettings ? track.getSettings() : {}; } catch (e) {}
+  const want = {};
+  if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('manual')) {
+    want.exposureMode = 'manual';
+    if (typeof settings.exposureTime === 'number' && caps.exposureTime) want.exposureTime = settings.exposureTime;
+  }
+  if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) want.whiteBalanceMode = 'manual';
+  if (Array.isArray(caps.focusMode) && caps.focusMode.includes('manual')) want.focusMode = 'manual';
+  if (!Object.keys(want).length) { lockState = { locked: false, detail: 'no-manual-modes' }; return; }
+  const attempts = [want].concat(Object.keys(want).map(k => ({ [k]: want[k] })));
+  for (const attempt of attempts) {
+    try { await track.applyConstraints({ advanced: [attempt] }); } catch (e) {}
+    let after = {};
+    try { after = track.getSettings ? track.getSettings() : {}; } catch (e) {}
+    if (after.exposureMode === 'manual' || after.whiteBalanceMode === 'manual') { lockState = { locked: true, detail: '' }; return; }
+  }
+  lockState = { locked: false, detail: 'refused' };
+}
+
+async function unlockCamera(stream) {
+  const track = stream && stream.getVideoTracks()[0];
+  if (!track || !track.applyConstraints) return;
+  try { await track.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous', focusMode: 'continuous' }] }); } catch (e) {}
+  lockState = { locked: false, detail: 'unlocked-too-dark-or-bright' };
+}
+
 async function start() {
   show('s-live');
   setStatus('कैमरा खुल रहा है…');
@@ -681,9 +904,10 @@ async function start() {
   }
   video.srcObject = stream;
   try { await video.play(); } catch (e) {}
-  samples = { t: [], r: [], g: [], b: [], face: [], lum: [] };
+  samples = { t: [], r: [], g: [], b: [], face: [], lum: [], rois: [[], [], []] };
   frameCount = 0; detBox = null; box = null; lastBpm = 0; lastWaveAt = 0;
   fitCanvas(overlay);
+  lockCamera(stream);
   initDetector();
   t0 = performance.now() / 1000;
   running = true;
@@ -698,7 +922,7 @@ function finish() {
   running = false;
   cancelAnimationFrame(rafId);
   stopTracks();
-  const result = analyseSamples(samples, { totalFrames: frameCount, faceMode: detectorState });
+  const result = analyseSamples(samples, { totalFrames: frameCount, faceMode: detectorState, rois: samples.rois, locked: lockState.locked });
   renderResult(result);
   window.__result = result;
   document.title = result.ok ? `DONE ${Math.round(result.bpmPos)}` : `DONE retake`;
@@ -713,15 +937,28 @@ const PROBLEM_TEXT = {
   weak: 'धड़कन का सिग्नल कमज़ोर था',
   disagree: 'दो तरीक़ों के नतीजे अलग आए',
 };
+const NOTE_TEXT = {
+  no_face_detect: 'चेहरा पहचाना नहीं जा सका — नाप गाइड बॉक्स के हिसाब से हुई है।',
+  partial_face: 'कुछ देर चेहरा ठीक से नहीं दिखा।',
+  not_locked: 'कैमरा लॉक नहीं हो पाया — फ़ोन अपनी रोशनी और रंग खुद बदलता रहा, इससे नाप कमज़ोर पड़ती है।',
+};
 
 function renderResult(a) {
   const head = $('resultHead'), body = $('resultBody');
-  const NOTE_TEXT = {
-    no_face_detect: 'चेहरा पहचाना नहीं जा सका — नाप गाइड बॉक्स के हिसाब से हुई है।',
-    partial_face: 'कुछ देर चेहरा ठीक से नहीं दिखा।',
-  };
-  const noteLine = (a.notes && a.notes.length) ? `<p class="muted" style="margin-top:10px">${a.notes.map(n => NOTE_TEXT[n] || n).join(' ')}</p>` : '';
-  if (!a.ok) {
+  const lockLine = lockState.locked
+    ? '<span style="color:#7cf0b4">कैमरा लॉक: हाँ</span>'
+    : '<span style="color:#ffd166">कैमरा लॉक: नहीं</span>';
+  const stats = `<div class="stats">
+      <div class="stat"><div class="k">सिग्नल-शोर अनुपात</div><div class="v">${a.snrDb.toFixed(1)} dB</div></div>
+      <div class="stat"><div class="k">दूसरा तरीक़ा (CHROM)</div><div class="v">${Math.round(a.bpmChrom)} bpm</div></div>
+      <div class="stat"><div class="k">धड़कनें पकड़ीं</div><div class="v">${a.beats}</div></div>
+      <div class="stat"><div class="k">HRV (RMSSD)</div><div class="v">${a.rmssd !== null ? a.rmssd + ' ms' : '—'}</div></div>
+    </div>`;
+  const noteLine = (a.notes && a.notes.length)
+    ? `<p class="muted" style="margin-top:10px">${a.notes.map(n => NOTE_TEXT[n] || n).join(' ')}</p>`
+    : '';
+
+  if (a.verdict === 'retake' || (!a.verdict && !a.ok)) {
     head.innerHTML = `<div class="chip bad">दोबारा लें</div><h2 style="margin-top:12px">इस बार भरोसेमंद नतीजा नहीं बना</h2>`;
     const items = (a.problems || []).map(p => `<li>${PROBLEM_TEXT[p] || p}</li>`).join('');
     body.innerHTML = `${items ? `<ul id="problems">${items}</ul>` : ''}
@@ -729,20 +966,21 @@ function renderResult(a) {
       <div class="stats">
         <div class="stat"><div class="k">सिग्नल-शोर अनुपात</div><div class="v">${a.snrDb.toFixed(1)} dB</div></div>
         <div class="stat"><div class="k">चेहरा दिखा</div><div class="v">${Math.round(a.coverage * 100)}%</div></div>
-      </div>`;
+      </div>
+      ${noteLine}
+      <p class="muted" style="margin-top:8px">${lockLine}</p>`;
     return;
   }
-  head.innerHTML = `<div class="chip good">अच्छा सिग्नल</div>
+
+  const good = a.verdict === 'good';
+  head.innerHTML = `<div class="chip ${good ? 'good' : 'warn'}">${good ? 'अच्छा सिग्नल' : 'कमज़ोर सिग्नल — अनुमान'}</div>
     <div class="bignum">${Math.round(a.bpmPos)}<span class="unit">bpm</span></div>
-    <div class="muted">औसत धड़कन, ${Math.round(a.duration)} सेकंड की रिकॉर्डिंग से</div>`;
-  body.innerHTML = `<div class="stats">
-      <div class="stat"><div class="k">HRV (RMSSD)</div><div class="v">${a.rmssd !== null ? a.rmssd + ' ms' : '—'}</div></div>
-      <div class="stat"><div class="k">सिग्नल-शोर अनुपात</div><div class="v">${a.snrDb.toFixed(1)} dB</div></div>
-      <div class="stat"><div class="k">धड़कनें पकड़ीं</div><div class="v">${a.beats}</div></div>
-      <div class="stat"><div class="k">दूसरा तरीक़ा (CHROM)</div><div class="v">${Math.round(a.bpmChrom)} bpm</div></div>
-    </div>
+    <div class="muted">${good ? 'औसत धड़कन' : 'अनुमानित औसत धड़कन'}, ${Math.round(a.duration)} सेकंड की रिकॉर्डिंग से</div>`;
+  body.innerHTML = `${stats}
+    ${good ? '' : '<div class="banner warn">यह नंबर कमज़ोर सिग्नल से बना है। अंदाज़े से ±10 bpm तक अलग हो सकता है। भरोसे के लिए दोबारा लें — अच्छी रोशनी में, फ़ोन टिकाकर।</div>'}
     ${noteLine}
-    <div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>`;
+    <div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>
+    <p class="muted" style="margin-top:8px">${lockLine}</p>`;
 }
 
 $('btn-start').addEventListener('click', start);
