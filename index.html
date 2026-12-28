@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<link rel="icon" href="data:,">
+<title>सेल्फी से धड़कन — डेमो</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --ink:#f2f5f7; --ink2:#a7b0ba; --teal:#3ddc97; --amber:#ffd166; --red:#ff6b6b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font-family: system-ui, -apple-system, "Noto Sans Devanagari", "Segoe UI", Roboto, sans-serif; }
+  body { min-height:100dvh; display:flex; flex-direction:column; }
+  main { width:100%; max-width:520px; margin:0 auto; padding:20px 18px 12px; flex:1; display:flex; flex-direction:column; }
+  h1 { font-size:26px; line-height:1.25; margin:0 0 6px; letter-spacing:-.01em; }
+  h2 { font-size:19px; margin:0 0 8px; }
+  p { margin:0 0 12px; line-height:1.55; font-size:16px; color:var(--ink2); }
+  .muted { color:var(--ink2); font-size:14px; }
+  .screen { display:none; flex:1; flex-direction:column; }
+  .screen.on { display:flex; }
+  .spacer { flex:1; }
+  button { font:inherit; font-size:18px; font-weight:600; border:0; border-radius:14px; padding:16px 18px; width:100%; color:#08210f; background:var(--teal); cursor:pointer; min-height:56px; }
+  button.secondary { background:#232b35; color:var(--ink); }
+  button:active { transform:scale(.99); }
+  ul.tips { list-style:none; padding:0; margin:0 0 18px; }
+  ul.tips li { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-bottom:1px solid #222a33; font-size:16px; line-height:1.45; }
+  ul.tips li:last-child { border-bottom:0; }
+  .dot { width:22px; height:22px; flex:none; border-radius:50%; background:#1f6f4a; color:#c9ffe4; display:grid; place-items:center; font-size:13px; font-weight:700; }
+  .banner { border-radius:12px; padding:12px 14px; font-size:14px; line-height:1.5; background:#1b2430; color:var(--ink2); border:1px solid #24303d; }
+  .banner strong { color:var(--ink); }
+  .banner.warn { background:#2a2113; border-color:#4a3a15; color:#f0d9a6; }
+  .banner.bad { background:#2b1618; border-color:#5a2429; color:#ffc9c9; }
+  /* live */
+  #stage { position:relative; width:100%; aspect-ratio:3/4; max-height:56vh; background:#000; border-radius:18px; overflow:hidden; }
+  #stage .mirror { position:absolute; inset:0; transform:scaleX(-1); }
+  #cam, #overlay { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  #topbar { display:flex; align-items:center; gap:10px; margin:14px 0 8px; font-size:15px; color:var(--ink2); }
+  #bar { height:6px; border-radius:3px; background:#202833; overflow:hidden; flex:1; }
+  #barfill { height:100%; width:0%; background:var(--teal); transition:width .2s linear; }
+  #status { font-size:16px; margin:6px 0 0; color:var(--ink); min-height:24px; }
+  #wave { width:100%; height:84px; display:block; margin-top:10px; border-radius:12px; background:#0a0e13; }
+  #liveBpm { font-size:15px; color:var(--ink2); margin-top:6px; min-height:22px; }
+  /* result */
+  .bignum { font-size:74px; font-weight:700; line-height:1; letter-spacing:-.03em; margin:6px 0 2px; }
+  .unit { font-size:18px; color:var(--ink2); font-weight:600; margin-left:6px; }
+  .chip { display:inline-flex; align-items:center; gap:8px; padding:8px 12px; border-radius:999px; font-size:15px; font-weight:600; }
+  .chip.good { background:#123726; color:#7cf0b4; }
+  .chip.bad { background:#3a1c1f; color:#ffb4b4; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:16px 0; }
+  .stat { background:var(--card); border:1px solid #222a33; border-radius:12px; padding:10px 12px; }
+  .stat .k { font-size:12.5px; color:var(--ink2); }
+  .stat .v { font-size:18px; font-weight:600; margin-top:2px; }
+  #problems { margin:12px 0 0; padding-left:18px; color:#ffd0a6; font-size:15px; line-height:1.5; }
+  footer { max-width:520px; margin:0 auto; padding:10px 18px 18px; font-size:12.5px; line-height:1.5; color:#7d8794; }
+  code { font-size:12px; color:#9aa5b1; word-break:break-all; }
+</style>
+</head>
+<body>
+<main>
+  <section id="s-start" class="screen on">
+    <h1>सेल्फी से धड़कन</h1>
+    <p>30 सेकंड का सेल्फी वीडियो। कैमरा आपके चेहरे पर खून के बहाव से आने वाला हल्का रंग-बदलाव पढ़ता है और उससे धड़कन निकालता है।</p>
+    <ul class="tips">
+      <li><span class="dot">1</span><span>अच्छी रोशनी में बैठें — मुँह पर सीधी, बिना झिलमिलाती रोशनी।</span></li>
+      <li><span class="dot">2</span><span>फ़ोन को कहीं टिकाएँ या हाथ स्थिर रखें। पूरे 30 सेकंड हिलें नहीं।</span></li>
+      <li><span class="dot">3</span><span>चेहरा बॉक्स के अंदर रखें, कैमरे से एक हाथ की दूरी पर।</span></li>
+    </ul>
+    <div class="spacer"></div>
+    <div class="banner warn" style="margin-bottom:12px"><strong>यह डेमो है, मेडिकल डिवाइस नहीं।</strong> किसी बीमारी का पता नहीं लगाता। नतीजा सिर्फ़ अनुमान है — डॉक्टर की सलाह का विकल्प नहीं।</div>
+    <button id="btn-start" type="button">कैमरा खोलें</button>
+  </section>
+
+  <section id="s-live" class="screen">
+    <div id="stage"><div class="mirror"><video id="cam" playsinline muted autoplay></video><canvas id="overlay"></canvas></div></div>
+    <div id="topbar"><span id="timer">30</span><div id="bar"><div id="barfill"></div></div><span id="sigdot" style="width:10px;height:10px;border-radius:50%;background:#39424e"></span></div>
+    <div id="status">कैमरा खुल रहा है…</div>
+    <canvas id="wave"></canvas>
+    <div id="liveBpm"></div>
+    <div class="spacer"></div>
+    <button id="btn-stop" class="secondary" type="button">रोकें</button>
+  </section>
+
+  <section id="s-result" class="screen">
+    <div id="resultHead"></div>
+    <div id="resultBody"></div>
+    <div class="spacer"></div>
+    <button id="btn-retry" type="button">दोबारा लें</button>
+  </section>
+
+  <section id="s-error" class="screen">
+    <h2>कैमरा नहीं खुला</h2>
+    <div class="banner bad" id="errtext"></div>
+    <p style="margin-top:14px">अगर ब्राउज़र ने अनुमति माँगी थी और आपने मना किया, तो पता (address) के बगल में ताले पर टैप करके कैमरा चालू करें। पेज https:// पर होना चाहिए।</p>
+    <div class="spacer"></div>
+    <button id="btn-back" class="secondary" type="button">वापस</button>
+  </section>
+</main>
+<footer>डेमो • मेडिकल डिवाइस नहीं • किसी बीमारी का पता नहीं लगाता</footer>
+
+<script type="module">
+// rppg.js — camera pulse estimation (POS / CHROM), FFT rate estimate, RMSSD.
+// Pure JS, no dependencies; runs in the browser and in Node.
+
+function mean(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return a.length ? s / a.length : 0; }
+function std(a) { const m = mean(a); let v = 0; for (let i = 0; i < a.length; i++) { const d = a[i] - m; v += d * d; } return Math.sqrt(a.length ? v / a.length : 0); }
+function nextPow2(n) { let p = 1; while (p < n) p <<= 1; return p; }
+
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let cr = 1, ci = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const ur = re[i + k], ui = im[i + k];
+        const vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci;
+        const vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr;
+        re[i + k] = ur + vr; im[i + k] = ui + vi;
+        re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+        const ncr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = ncr;
+      }
+    }
+  }
+}
+
+function ifft(re, im) {
+  const n = re.length;
+  for (let i = 0; i < n; i++) im[i] = -im[i];
+  fft(re, im);
+  for (let i = 0; i < n; i++) { re[i] /= n; im[i] = -im[i] / n; }
+}
+
+function reflectIndex(i, n) {
+  const period = 2 * n - 2;
+  let k = ((i % period) + period) % period;
+  return k < n ? k : period - k;
+}
+
+// Remove a moving-average baseline (~1 s window).
+function detrend(x, fs) {
+  const n = x.length, w = Math.max(3, Math.round(fs));
+  const ps = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) ps[i + 1] = ps[i] + x[i];
+  const half = Math.floor(w / 2), out = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - half), b = Math.min(n, i + half + 1);
+    out[i] = x[i] - (ps[b] - ps[a]) / (b - a);
+  }
+  return out;
+}
+
+// Zero-phase band-pass by FFT with raised-cosine edges. Good for offline analysis.
+function bandpass(x, fs, lo, hi, taper = 0.15) {
+  const n = x.length;
+  if (n < 8) return Float64Array.from(x);
+  const nfft = nextPow2(Math.max(n, 64));
+  const re = new Float64Array(nfft), im = new Float64Array(nfft);
+  for (let i = 0; i < nfft; i++) re[i] = x[reflectIndex(i, n)];
+  fft(re, im);
+  const df = fs / nfft, half = nfft >> 1;
+  for (let i = 0; i <= half; i++) {
+    const f = i * df;
+    let w;
+    if (f < lo - taper || f > hi + taper) w = 0;
+    else if (f < lo) w = 0.5 - 0.5 * Math.cos(Math.PI * (f - (lo - taper)) / taper);
+    else if (f > hi) w = 0.5 - 0.5 * Math.cos(Math.PI * (hi + taper - f) / taper);
+    else w = 1;
+    re[i] *= w; im[i] *= w;
+    if (i > 0 && i < half) { re[nfft - i] *= w; im[nfft - i] *= w; }
+  }
+  ifft(re, im);
+  return re.slice(0, n);
+}
+
+// Causal 2nd-order Butterworth-ish band-pass, for the live waveform only.
+function biquadBandpass(x, fs, lo, hi) {
+  const out = new Float64Array(x.length);
+  const w0h = 2 * Math.PI * lo / fs, w0l = 2 * Math.PI * hi / fs;
+  const ah = 1 / (1 + Math.SQRT2 * w0h + w0h * w0h), bh = [ah, -2 * ah, ah], ahh = [1, 2 * ah * (w0h * w0h - 1), ah * (1 - Math.SQRT2 * w0h + w0h * w0h)];
+  const al = 1 / (1 + Math.SQRT2 * w0l + w0l * w0l), bl = [al, -2 * al, al], all = [1, 2 * al * (w0l * w0l - 1), al * (1 - Math.SQRT2 * w0l + w0l * w0l)];
+  const hp = new Float64Array(x.length);
+  for (let i = 0; i < x.length; i++) {
+    const x1 = i > 0 ? x[i - 1] : x[0], x2 = i > 1 ? x[i - 2] : x[0];
+    const y1 = i > 0 ? hp[i - 1] : 0, y2 = i > 1 ? hp[i - 2] : 0;
+    hp[i] = bh[0] * x[i] + bh[1] * x1 + bh[2] * x2 - ahh[1] * y1 - ahh[2] * y2;
+  }
+  for (let i = 0; i < x.length; i++) {
+    const x1 = i > 0 ? hp[i - 1] : hp[0], x2 = i > 1 ? hp[i - 2] : hp[0];
+    const y1 = i > 0 ? out[i - 1] : 0, y2 = i > 1 ? out[i - 2] : 0;
+    out[i] = bl[0] * hp[i] + bl[1] * x1 + bl[2] * x2 - all[1] * y1 - all[2] * y2;
+  }
+  return out;
+}
+
+// POS (Wang et al., 2017): plane-orthogonal-to-skin, overlap-add over 1.6 s windows.
+function pos(R, G, B, fs) {
+  const n = R.length, out = new Float64Array(n), weight = new Float64Array(n);
+  const l = Math.max(8, Math.round(1.6 * fs));
+  const step = Math.max(1, Math.round(l / 4));
+  for (let start = 0; start + l <= n; start += step) {
+    let mr = 0, mg = 0, mb = 0;
+    for (let i = start; i < start + l; i++) { mr += R[i]; mg += G[i]; mb += B[i]; }
+    mr /= l; mg /= l; mb /= l;
+    if (mr <= 1e-6 || mg <= 1e-6 || mb <= 1e-6) continue;
+    const s0 = new Float64Array(l), s1 = new Float64Array(l);
+    for (let i = 0; i < l; i++) {
+      const rn = R[start + i] / mr, gn = G[start + i] / mg, bn = B[start + i] / mb;
+      s0[i] = gn - bn;
+      s1[i] = -2 * rn + gn + bn;
+    }
+    const m0 = mean(s0), m1 = mean(s1);
+    let v0 = 0, v1 = 0;
+    for (let i = 0; i < l; i++) { const a = s0[i] - m0, b = s1[i] - m1; v0 += a * a; v1 += b * b; }
+    const alpha = Math.sqrt(v0 / Math.max(v1, 1e-12));
+    for (let i = 0; i < l; i++) { out[start + i] += s0[i] + alpha * s1[i]; weight[start + i] += 1; }
+  }
+  for (let i = 0; i < n; i++) out[i] = weight[i] ? out[i] / weight[i] : 0;
+  return out;
+}
+
+// CHROM (de Haan & Jeanne, 2013).
+function chrom(R, G, B) {
+  const n = R.length, out = new Float64Array(n);
+  const mr = mean(R), mg = mean(G), mb = mean(B);
+  if (mr <= 1e-6 || mg <= 1e-6 || mb <= 1e-6) return out;
+  const X = new Float64Array(n), Y = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const rn = R[i] / mr, gn = G[i] / mg, bn = B[i] / mb;
+    X[i] = 3 * rn - 2 * gn;
+    Y[i] = 1.5 * rn + gn - 1.5 * bn;
+  }
+  const alpha = std(X) / Math.max(std(Y), 1e-12);
+  for (let i = 0; i < n; i++) out[i] = X[i] - alpha * Y[i];
+  return out;
+}
+
+function spectrum(x, fs) {
+  const n = x.length, nfft = nextPow2(Math.max(64, n * 4));
+  const re = new Float64Array(nfft), im = new Float64Array(nfft);
+  for (let i = 0; i < n; i++) re[i] = x[i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / Math.max(1, n - 1)));
+  fft(re, im);
+  const half = nfft >> 1, mag = new Float64Array(half + 1);
+  for (let i = 0; i <= half; i++) mag[i] = Math.hypot(re[i], im[i]);
+  return { mag, nfft, df: fs / nfft };
+}
+
+function magAt(mag, df, f) {
+  const x = f / df;
+  if (x < 0 || x >= mag.length - 1) return 0;
+  const i = Math.floor(x), t = x - i;
+  return mag[i] * (1 - t) + mag[i + 1] * t;
+}
+
+// Rate from the spectrum, with a harmonic-sum score so the fundamental wins.
+function estimateBPM(x, fs, opts = {}) {
+  const lo = opts.lo || 0.7, hi = opts.hi || 3.0;
+  const { mag, df } = spectrum(x, fs);
+  const i0 = Math.max(1, Math.ceil(lo / df)), i1 = Math.min(mag.length - 1, Math.floor(hi / df));
+  let bestF = 0, bestScore = -1, bestMag = 0;
+  for (let i = i0; i <= i1; i++) {
+    const f = i * df;
+    const score = mag[i] + 0.5 * magAt(mag, df, 2 * f);
+    if (score > bestScore) { bestScore = score; bestF = f; bestMag = mag[i]; }
+  }
+  if (bestF <= 0) return { bpm: 0, freq: 0, snrDb: -99, peakMag: 0 };
+  // parabolic refinement on the score curve around the peak
+  const at = (f) => magAt(mag, df, f) + 0.5 * magAt(mag, df, 2 * f);
+  const d = df * 0.5, yl = at(bestF - d), yc = at(bestF), yr = at(bestF + d);
+  const denom = (yl - 2 * yc + yr);
+  let f = bestF;
+  if (Math.abs(denom) > 1e-12) {
+    const delta = 0.5 * (yl - yr) / denom;
+    if (Math.abs(delta) <= 1) f = bestF + delta * d;
+  }
+  // SNR: power around the peak and its second harmonic vs the rest of the band
+  let bandPow = 0, sigPow = 0;
+  const band = (freq) => freq >= lo && freq <= hi;
+  for (let i = i0; i <= i1; i++) {
+    const fi = i * df, p = mag[i] * mag[i];
+    bandPow += p;
+    if (Math.abs(fi - f) <= 0.2 || (band(2 * f) && Math.abs(fi - 2 * f) <= 0.2)) sigPow += p;
+  }
+  const noisePow = Math.max(bandPow - sigPow, 1e-12);
+  const snrDb = 10 * Math.log10(Math.max(sigPow, 1e-12) / noisePow);
+  return { bpm: f * 60, freq: f, snrDb, peakMag: bestMag, bandPow };
+}
+
+// Beat times from the band-passed pulse. The spectrum gives the rate; the peaks only
+// give timing, so the threshold that best matches the spectral rate wins.
+function findPeaks(x, fs, opts = {}) {
+  const minBpm = opts.minBpm || 40, maxBpm = opts.maxBpm || 200;
+  const minDist = Math.max(2, Math.round(fs * 60 / maxBpm));
+  const sorted = Array.from(x).sort((a, b) => a - b);
+  const p95 = sorted[Math.floor(0.95 * (sorted.length - 1))] || 0;
+  const expected = opts.expectedBpm || 0;
+  const targetRR = expected ? 60 / expected : 0;
+  const sets = [];
+  for (const frac of [0.2, 0.3, 0.4, 0.5, 0.6, 0.7]) {
+    const thr = frac * p95;
+    const peaks = [];
+    for (let i = 1; i < x.length - 1; i++) {
+      if (x[i] < thr) continue;
+      if (!(x[i] >= x[i - 1] && x[i] > x[i + 1])) continue;
+      if (peaks.length && i - peaks[peaks.length - 1] < minDist) {
+        if (x[i] > x[peaks[peaks.length - 1]]) peaks[peaks.length - 1] = i;
+        continue;
+      }
+      peaks.push(i);
+    }
+    const refined = peaks.map(i => {
+      if (i <= 0 || i >= x.length - 1) return i;
+      const a = x[i - 1], b = x[i], c = x[i + 1];
+      const den = a - 2 * b + c;
+      const delta = Math.abs(den) > 1e-12 ? 0.5 * (a - c) / den : 0;
+      return i + Math.max(-0.5, Math.min(0.5, delta));
+    });
+    const rrs = [];
+    for (let i = 1; i < refined.length; i++) rrs.push((refined[i] - refined[i - 1]) / fs);
+    rrs.sort((a, b) => a - b);
+    const med = rrs.length ? rrs[Math.floor(rrs.length / 2)] : 0;
+    const score = targetRR && med ? Math.abs(med - targetRR) / targetRR : 0;
+    sets.push({ peaks: refined, med, score, count: refined.length });
+  }
+  sets.sort((a, b) => a.score - b.score);
+  return sets[0].peaks;
+}
+
+function rmssd(peakIdx, fs, opts = {}) {
+  const rr = [];
+  for (let i = 1; i < peakIdx.length; i++) {
+    const ms = (peakIdx[i] - peakIdx[i - 1]) / fs * 1000;
+    if (ms >= 300 && ms <= 2000) rr.push(ms);
+  }
+  if (rr.length < 6) return { rmssd: null, beats: peakIdx.length, rrCount: rr.length, rr };
+  const med = rr.slice().sort((a, b) => a - b)[Math.floor(rr.length / 2)];
+  const kept = rr.filter(v => Math.abs(v - med) <= 0.4 * med);
+  if (kept.length < 6) return { rmssd: null, beats: peakIdx.length, rrCount: kept.length, rr: kept };
+  let s = 0;
+  for (let i = 1; i < kept.length; i++) { const d = kept[i] - kept[i - 1]; s += d * d; }
+  return { rmssd: Math.sqrt(s / (kept.length - 1)), beats: peakIdx.length, rrCount: kept.length, rr: kept };
+}
+
+function resample(t, v, grid) {
+  const out = new Float64Array(grid.length);
+  let j = 0;
+  for (let i = 0; i < grid.length; i++) {
+    const tgt = grid[i];
+    while (j < t.length - 2 && t[j + 1] < tgt) j++;
+    const t0 = t[j], t1 = t[j + 1];
+    const f = t1 > t0 ? Math.max(0, Math.min(1, (tgt - t0) / (t1 - t0))) : 0;
+    out[i] = v[j] * (1 - f) + v[j + 1] * f;
+  }
+  return out;
+}
+
+// Full analysis of one take.
+// samples: { t: seconds[], r: [], g: [], b: [], face: [{x,y,w,h}|null], lum: [] }
+function analyseSamples(samples, opts = {}) {
+  const { t, r, g, b, face = [], lum = [] } = samples;
+  // opts.totalFrames: frames seen by the camera, when a frame without a face is not recorded.
+  const n = t.length;
+  if (n < 30) return { ok: false, reason: 'too_short', frames: n };
+  const duration = t[n - 1] - t[0];
+  const dts = [];
+  for (let i = 1; i < n; i++) dts.push(t[i] - t[i - 1]);
+  dts.sort((a, c) => a - c);
+  const dtMed = dts[Math.floor(dts.length / 2)] || 1 / 30;
+  const fs = Math.max(10, Math.min(60, 1 / dtMed));
+
+  // motion / coverage from the face boxes
+  let present = 0, jitterSum = 0, jitterN = 0, scaleSum = 0, scaleN = 0;
+  for (let i = 0; i < n; i++) {
+    const f = face[i];
+    if (!f) continue;
+    present++;
+    const p = face[i - 1];
+    if (p) {
+      const w = (f.w + p.w) / 2 || 1;
+      jitterSum += Math.hypot(f.x + f.w / 2 - (p.x + p.w / 2), f.y + f.h / 2 - (p.y + p.h / 2)) / w;
+      jitterN++;
+      scaleSum += Math.abs(f.w - p.w) / w;
+      scaleN++;
+    }
+  }
+  const coverage = present / Math.max(n, opts.totalFrames || n);
+  const jitter = jitterN ? jitterSum / jitterN : 0;
+  const scaleChange = scaleN ? scaleSum / scaleN : 0;
+  const lumMean = lum.length ? mean(lum) : 0;
+  const lumSwing = lum.length ? std(lum) / Math.max(lumMean, 1e-6) : 0;
+
+  // uniform grid + resample
+  const step = 1 / fs;
+  const grid = [];
+  for (let x = t[0]; x <= t[n - 1] + 1e-9; x += step) grid.push(x);
+  const R = resample(t, r, grid), G = resample(t, g, grid), B = resample(t, b, grid);
+  const fsUsed = 1 / step;
+
+  const posRaw = pos(R, G, B, fsUsed);
+  const posSig = bandpass(detrend(posRaw, fsUsed), fsUsed, 0.7, 3.0);
+  const chromSig = bandpass(detrend(chrom(R, G, B), fsUsed), fsUsed, 0.7, 3.0);
+
+  const p1 = estimateBPM(posSig, fsUsed);
+  const p2 = estimateBPM(chromSig, fsUsed);
+  // Beat timing from a narrow band around the detected rate, so the dicrotic notch
+  // and harmonics cannot create false beats.
+  const f0 = p1.bpm / 60;
+  const beatSig = bandpass(detrend(posRaw, fsUsed), fsUsed, Math.max(0.7, f0 * 0.6), Math.min(3.0, f0 * 1.6));
+  const peaks = findPeaks(beatSig, fsUsed, { expectedBpm: p1.bpm, minBpm: p1.bpm * 0.7, maxBpm: p1.bpm * 1.4 });
+  const hrv = rmssd(peaks, fsUsed);
+
+  // Decide what we can honestly say. A failed face detector is a caveat, not a
+  // verdict: the guided centre box still held the face. Losing the face most of the
+  // time, with the detector working, is a retake.
+  const problems = [], notes = [];
+  const faceMode = opts.faceMode || 'ready';
+  if (duration < 18) problems.push('short');
+  // No face at all for the whole take is a caveat, not a verdict: the reading then
+  // came from the guided box, and the motion, light and SNR checks still police it.
+  if (faceMode === 'ready' && coverage > 0 && coverage < 0.5) problems.push('face');
+  if (faceMode !== 'ready' || coverage === 0) notes.push('no_face_detect');
+  else if (coverage < 0.85) notes.push('partial_face');
+  if (jitter > 0.02 || scaleChange > 0.02) problems.push('motion');
+  if (lumSwing > 0.12) problems.push('light');
+  if (p1.snrDb < 2.0) problems.push('weak');
+  const disagree = Math.abs(p1.bpm - p2.bpm) > 8;
+  if (disagree) problems.push('disagree');
+
+  const ok = problems.length === 0;
+  return {
+    ok,
+    problems,
+    notes,
+    frames: n,
+    duration,
+    fs: fsUsed,
+    coverage,
+    jitter,
+    scaleChange,
+    lumSwing,
+    bpmPos: p1.bpm,
+    bpmChrom: p2.bpm,
+    snrDb: p1.snrDb,
+    snrChromDb: p2.snrDb,
+    beats: hrv.beats,
+    rmssd: ok && hrv.rmssd !== null && p1.snrDb >= 3 ? Math.round(hrv.rmssd) : null,
+    rmssdRaw: hrv.rmssd,
+    signal: Array.from(posSig),
+    chromSignal: Array.from(chromSig),
+    grid,
+  };
+}
+
+
+const $ = (id) => document.getElementById(id);
+const DURATION = 30;
+const GUIDE = { x: 0.20, y: 0.06, w: 0.60, h: 0.86 };
+const FALLBACK_BOX = { x: 0.22, y: 0.10, w: 0.56, h: 0.80 };
+const SAMPLE_W = 160, SAMPLE_H = 120;
+
+let stream = null, running = false, rafId = 0;
+let samples = null, t0 = 0, frameCount = 0, box = null, detBox = null, detector = null, detectorState = 'idle';
+let lastWaveAt = 0, lastBpm = 0;
+const video = $('cam'), overlay = $('overlay'), wave = $('wave');
+const off = document.createElement('canvas'); off.width = SAMPLE_W; off.height = SAMPLE_H;
+const offCtx = off.getContext('2d', { willReadFrequently: true });
+
+function show(id) {
+  for (const s of document.querySelectorAll('.screen')) s.classList.toggle('on', s.id === id);
+}
+function setStatus(text) { $('status').textContent = text; }
+
+async function initDetector() {
+  detectorState = 'loading';
+  try {
+    const vision = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fileset = await vision.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    detector = await vision.FaceLandmarker.createFromOptions(fileset, {
+      baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', delegate: 'CPU' },
+      runningMode: 'VIDEO', numFaces: 1,
+    });
+    detectorState = 'ready';
+  } catch (e) {
+    detector = null; detectorState = 'failed';
+    console.warn('face detector unavailable', e && e.message);
+  }
+}
+
+let detErr = null, lastLandmarks = 0, detFails = 0;
+function detectBox() {
+  if (!detector) return null;
+  if (video.readyState < 2 || !video.videoWidth) return null;
+  try {
+    const res = detector.detectForVideo(video, performance.now());
+    const pts = res && res.faceLandmarks && res.faceLandmarks[0];
+    lastLandmarks = pts ? pts.length : 0;
+    if (!pts || !pts.length) return null;
+    let x0 = 1, y0 = 1, x1 = 0, y1 = 0;
+    for (const p of pts) { if (p.x < x0) x0 = p.x; if (p.y < y0) y0 = p.y; if (p.x > x1) x1 = p.x; if (p.y > y1) y1 = p.y; }
+    const w = x1 - x0, h = y1 - y0;
+    if (w <= 0.02 || h <= 0.02) return null;
+    return { x: x0, y: y0, w, h };
+  } catch (e) {
+    detErr = String((e && e.message) || e);
+    if (++detFails > 5) { detector = null; detectorState = 'failed'; console.warn('face detector disabled after repeated errors:', detErr); }
+    return null;
+  }
+}
+window.__diag = () => ({ detectorState, detErr, lastLandmarks, vw: video.videoWidth, vh: video.videoHeight, frames: frameCount, samples: samples ? samples.t.length : 0 });
+
+function roiRects(b) {
+  const R = (rx, ry, rw, rh) => ({
+    x: Math.max(0, Math.round((b.x + rx * b.w) * SAMPLE_W)),
+    y: Math.max(0, Math.round((b.y + ry * b.h) * SAMPLE_H)),
+    w: Math.max(2, Math.round(rw * b.w * SAMPLE_W)),
+    h: Math.max(2, Math.round(rh * b.h * SAMPLE_H)),
+  });
+  return [R(0.28, 0.08, 0.44, 0.17), R(0.13, 0.52, 0.24, 0.20), R(0.63, 0.52, 0.24, 0.20)];
+}
+
+function sampleRGB(b) {
+  const img = offCtx.getImageData(0, 0, SAMPLE_W, SAMPLE_H).data;
+  let R = 0, G = 0, B = 0, n = 0, L = 0;
+  for (const r of roiRects(b)) {
+    for (let y = r.y; y < Math.min(SAMPLE_H, r.y + r.h); y++) {
+      const row = y * SAMPLE_W;
+      for (let x = r.x; x < Math.min(SAMPLE_W, r.x + r.w); x++) {
+        const i = (row + x) * 4;
+        R += img[i]; G += img[i + 1]; B += img[i + 2]; n++;
+      }
+    }
+  }
+  if (!n) return null;
+  R /= n; G /= n; B /= n;
+  // rough luminance of the whole frame, for the lighting-swing check
+  for (let i = 0; i < img.length; i += 4 * 37) L += 0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2];
+  return { r: R, g: G, b: B, lum: L / Math.ceil(img.length / (4 * 37)) };
+}
+
+function fitCanvas(c) {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const rect = c.getBoundingClientRect();
+  const w = Math.max(1, Math.round(rect.width * dpr)), h = Math.max(1, Math.round(rect.height * dpr));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  return { w, h, dpr };
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawOverlay(quality) {
+  const { w, h, dpr } = fitCanvas(overlay);
+  const ctx = overlay.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  ctx.lineWidth = 2 * dpr;
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+  ctx.setLineDash([9 * dpr, 9 * dpr]);
+  roundRect(ctx, GUIDE.x * w, GUIDE.y * h, GUIDE.w * w, GUIDE.h * h, 26 * dpr);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (!box) return;
+  const colour = quality === 'good' ? 'rgba(61,220,151,0.95)' : quality === 'warn' ? 'rgba(255,209,102,0.95)' : 'rgba(255,255,255,0.55)';
+  ctx.strokeStyle = colour;
+  roundRect(ctx, box.x * w, box.y * h, box.w * w, box.h * h, 10 * dpr);
+  ctx.stroke();
+  ctx.fillStyle = colour.replace('0.95', '0.13');
+  for (const r of roiRects(box)) ctx.fillRect(r.x / SAMPLE_W * w, r.y / SAMPLE_H * h, r.w / SAMPLE_W * w, r.h / SAMPLE_H * h);
+}
+
+function drawWave(signal, fs) {
+  const { w, h, dpr } = fitCanvas(wave);
+  const ctx = wave.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+  if (!signal || signal.length < 8) return;
+  const from = Math.max(0, signal.length - Math.round(fs * 8));
+  const s = signal.slice(from);
+  let lo = Infinity, hi = -Infinity;
+  for (const v of s) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  const span = Math.max(1e-6, hi - lo);
+  ctx.strokeStyle = '#3ddc97';
+  ctx.lineWidth = 2 * dpr;
+  ctx.beginPath();
+  for (let i = 0; i < s.length; i++) {
+    const x = (i / (s.length - 1)) * (w - 2 * dpr) + dpr;
+    const y = h - ((s[i] - lo) / span) * (h - 16 * dpr) - 8 * dpr;
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+}
+
+function liveQuality() {
+  const n = samples.t.length;
+  if (n < 90) return 'wait';
+  const fs = n / Math.max(0.1, samples.t[n - 1] - samples.t[0]);
+  const from = Math.max(0, n - Math.round(fs * 10));
+  const R = samples.r.slice(from), G = samples.g.slice(from), B = samples.b.slice(from);
+  const sig = bandpass(detrend(pos(R, G, B, fs), fs), fs, 0.7, 3.0);
+  const est = estimateBPM(sig, fs);
+  const boxes = samples.face.slice(from);
+  let jitter = 0, jn = 0, present = 0;
+  for (let i = 0; i < boxes.length; i++) {
+    if (!boxes[i]) continue;
+    present++;
+    if (i && boxes[i - 1]) { jitter += Math.hypot(boxes[i].x - boxes[i - 1].x, boxes[i].y - boxes[i - 1].y); jn++; }
+  }
+  const cov = present / boxes.length;
+  const jit = jn ? jitter / jn : 0;
+  if (detectorState === 'ready' && cov < 0.7) return 'noface';
+  if (jit > 0.012) return 'moving';
+  if (est.snrDb < 3) return 'weak';
+  lastBpm = est.bpm;
+  return 'good';
+}
+
+function tick() {
+  if (!running) return;
+  const now = performance.now() / 1000;
+  const t = now - t0;
+  if (t >= DURATION) { finish(); return; }
+
+  offCtx.drawImage(video, 0, 0, SAMPLE_W, SAMPLE_H);
+  if (detector && frameCount % 5 === 0) detBox = detectBox();
+  box = detBox || FALLBACK_BOX;
+  const rgb = sampleRGB(box);
+  if (rgb) {
+    samples.t.push(t); samples.r.push(rgb.r); samples.g.push(rgb.g); samples.b.push(rgb.b);
+    samples.face.push(detBox); samples.lum.push(rgb.lum);
+  }
+  frameCount++;
+
+  const q = liveQuality();
+  drawOverlay(q === 'good' ? 'good' : q === 'wait' ? 'wait' : 'warn');
+  if (t - lastWaveAt > 0.35 && samples.t.length > 60) {
+    lastWaveAt = t;
+    const n = samples.t.length;
+    const fs = n / Math.max(0.1, samples.t[n - 1] - samples.t[0]);
+    const from = Math.max(0, n - Math.round(fs * 9));
+    const sig = bandpass(detrend(pos(samples.r.slice(from), samples.g.slice(from), samples.b.slice(from), fs), fs), fs, 0.7, 3.0);
+    drawWave(sig, fs);
+  }
+
+  const left = Math.max(0, DURATION - t);
+  $('timer').textContent = Math.ceil(left);
+  $('barfill').style.width = ((t / DURATION) * 100).toFixed(1) + '%';
+  $('sigdot').style.background = q === 'good' ? '#3ddc97' : q === 'wait' ? '#39424e' : '#ffd166';
+  setStatus(
+    q === 'good' ? 'सिग्नल ठीक है — स्थिर रहें' :
+    q === 'moving' ? 'फ़ोन या चेहरा हिल रहा है — स्थिर रहें' :
+    q === 'noface' ? 'चेहरा बॉक्स में रखें' :
+    q === 'weak' ? 'रोशनी ठीक करें, चेहरा सीधा रखें' : 'स्थिर रहें…'
+  );
+  $('liveBpm').textContent = q === 'good' && lastBpm ? `अभी का अनुमान: ${Math.round(lastBpm)} bpm` : '';
+
+  rafId = requestAnimationFrame(tick);
+}
+
+async function start() {
+  show('s-live');
+  setStatus('कैमरा खुल रहा है…');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+      audio: false,
+    });
+  } catch (e) {
+    $('errtext').textContent = `वजह: ${e && e.name ? e.name : 'अज्ञात'} — ${e && e.message ? e.message : ''}`;
+    show('s-error');
+    return;
+  }
+  video.srcObject = stream;
+  try { await video.play(); } catch (e) {}
+  samples = { t: [], r: [], g: [], b: [], face: [], lum: [] };
+  frameCount = 0; detBox = null; box = null; lastBpm = 0; lastWaveAt = 0;
+  fitCanvas(overlay);
+  initDetector();
+  t0 = performance.now() / 1000;
+  running = true;
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopTracks() {
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+}
+
+function finish() {
+  running = false;
+  cancelAnimationFrame(rafId);
+  stopTracks();
+  const result = analyseSamples(samples, { totalFrames: frameCount, faceMode: detectorState });
+  renderResult(result);
+  window.__result = result;
+  document.title = result.ok ? `DONE ${Math.round(result.bpmPos)}` : `DONE retake`;
+  show('s-result');
+}
+
+const PROBLEM_TEXT = {
+  short: 'रिकॉर्डिंग बहुत छोटी रही',
+  face: 'चेहरा ठीक से नहीं दिखा',
+  motion: 'फ़ोन या चेहरा हिल गया',
+  light: 'रोशनी बदलती रही',
+  weak: 'धड़कन का सिग्नल कमज़ोर था',
+  disagree: 'दो तरीक़ों के नतीजे अलग आए',
+};
+
+function renderResult(a) {
+  const head = $('resultHead'), body = $('resultBody');
+  const NOTE_TEXT = {
+    no_face_detect: 'चेहरा पहचाना नहीं जा सका — नाप गाइड बॉक्स के हिसाब से हुई है।',
+    partial_face: 'कुछ देर चेहरा ठीक से नहीं दिखा।',
+  };
+  const noteLine = (a.notes && a.notes.length) ? `<p class="muted" style="margin-top:10px">${a.notes.map(n => NOTE_TEXT[n] || n).join(' ')}</p>` : '';
+  if (!a.ok) {
+    head.innerHTML = `<div class="chip bad">दोबारा लें</div><h2 style="margin-top:12px">इस बार भरोसेमंद नतीजा नहीं बना</h2>`;
+    const items = (a.problems || []).map(p => `<li>${PROBLEM_TEXT[p] || p}</li>`).join('');
+    body.innerHTML = `${items ? `<ul id="problems">${items}</ul>` : ''}
+      <p style="margin-top:14px">सिग्नल कमज़ोर था, इसलिए मैं कोई धड़कन का नंबर नहीं दे रहा। अंदाज़ा लगाकर गलत नंबर देना इससे बुरा है।</p>
+      <div class="stats">
+        <div class="stat"><div class="k">सिग्नल-शोर अनुपात</div><div class="v">${a.snrDb.toFixed(1)} dB</div></div>
+        <div class="stat"><div class="k">चेहरा दिखा</div><div class="v">${Math.round(a.coverage * 100)}%</div></div>
+      </div>`;
+    return;
+  }
+  head.innerHTML = `<div class="chip good">अच्छा सिग्नल</div>
+    <div class="bignum">${Math.round(a.bpmPos)}<span class="unit">bpm</span></div>
+    <div class="muted">औसत धड़कन, ${Math.round(a.duration)} सेकंड की रिकॉर्डिंग से</div>`;
+  body.innerHTML = `<div class="stats">
+      <div class="stat"><div class="k">HRV (RMSSD)</div><div class="v">${a.rmssd !== null ? a.rmssd + ' ms' : '—'}</div></div>
+      <div class="stat"><div class="k">सिग्नल-शोर अनुपात</div><div class="v">${a.snrDb.toFixed(1)} dB</div></div>
+      <div class="stat"><div class="k">धड़कनें पकड़ीं</div><div class="v">${a.beats}</div></div>
+      <div class="stat"><div class="k">दूसरा तरीक़ा (CHROM)</div><div class="v">${Math.round(a.bpmChrom)} bpm</div></div>
+    </div>
+    ${noteLine}
+    <div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>`;
+}
+
+$('btn-start').addEventListener('click', start);
+$('btn-retry').addEventListener('click', () => { show('s-start'); });
+$('btn-back').addEventListener('click', () => show('s-start'));
+$('btn-stop').addEventListener('click', () => { if (running) { running = false; cancelAnimationFrame(rafId); stopTracks(); show('s-start'); } });
+window.addEventListener('resize', () => { fitCanvas(overlay); fitCanvas(wave); });
+
+if (location.search.includes('auto')) setTimeout(start, 300);
+if (location.search.includes('debug')) window.__demo = { renderResult, show };
+</script>
+</body>
+</html>
