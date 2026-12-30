@@ -104,6 +104,7 @@
     <div id="lockrow">
       <span id="lockchip" class="chip lock auto"><span class="lockdot"></span><span id="locktext">कैमरा: पूरा ऑटो</span></span>
       <button id="btn-relock" class="linkbtn" type="button" hidden>फिर से लॉक करें</button>
+      <button id="btn-detect" class="linkbtn" type="button">डिटेक्शन: चालू</button>
       <button id="btn-diag" class="linkbtn" type="button">जानकारी</button>
     </div>
     <div id="lockhint" class="lockhint" hidden></div>
@@ -701,11 +702,36 @@ async function initDetector() {
 }
 
 let detErr = null, lastLandmarks = 0, detFails = 0;
+
+// Face detection is the heaviest thing on the page (MediaPipe, CPU). It only
+// has to place the box: run it at full rate for the first few seconds, then
+// sparsely, and let the switch on the panel turn it off entirely so the cause
+// of the dark frames can be proved on a real phone.
+const DETECT = { mode: 'auto', warmSeconds: 4, gapMs: 800, runs: 0, lastMs: 0, lastRunAt: 0 };
+
+function shouldDetect(t) {
+  if (!detector || DETECT.mode === 'off') return false;
+  if (t < DETECT.warmSeconds) return frameCount % 5 === 0;
+  return (performance.now() - DETECT.lastRunAt) > DETECT.gapMs;   // time-based, not frame-based
+}
+
+function toggleDetect() {
+  DETECT.mode = DETECT.mode === 'off' ? 'auto' : 'off';
+  diagLog('detect -> ' + DETECT.mode);
+  const b = $('btn-detect');
+  if (b) b.textContent = 'डिटेक्शन: ' + (DETECT.mode === 'off' ? 'बंद' : 'चालू');
+  renderDiag();
+}
 function detectBox() {
   if (!detector) return null;
   if (video.readyState < 2 || !video.videoWidth) return null;
+  const t0d = performance.now();
+  DETECT.lastRunAt = t0d;
   try {
     const res = detector.detectForVideo(video, performance.now());
+    DETECT.runs++;
+    DETECT.lastMs = Math.round(performance.now() - t0d);
+
     const pts = res && res.faceLandmarks && res.faceLandmarks[0];
     lastLandmarks = pts ? pts.length : 0;
     if (!pts || !pts.length) return null;
@@ -846,7 +872,7 @@ function tick() {
   lastFrameNow = now;
 
   offCtx.drawImage(video, 0, 0, SAMPLE_W, SAMPLE_H);
-  if (detector && frameCount % 5 === 0) detBox = detectBox();
+  if (shouldDetect(elapsed)) detBox = detectBox();
   box = detBox || FALLBACK_BOX;
   const rgb = sampleRGB(box);
   frameCount++;
@@ -942,7 +968,9 @@ function trackFacts() {
     'lum: face=' + (window.__light ? window.__light.faceLum : '-') + ' gate=' + lightGate +
     ' state=' + camState.state + ' t=' + elapsed.toFixed(1) + ' restarts=' + camState.restarts +
     ' fps=' + (samples && samples.t.length > 30 ? (samples.t.length / Math.max(0.1, samples.t[samples.t.length - 1] - samples.t[0])).toFixed(1) : '-') +
-    ' base=' + Math.round(camState.baseline);
+    ' base=' + Math.round(camState.baseline) +
+    '\ndetect: ' + DETECT.mode + ' runs=' + DETECT.runs + ' last=' + DETECT.lastMs + 'ms box=' + (detBox ? 'yes' : 'fallback') +
+    ' detector=' + detectorState;
 }
 
 function renderDiag() {
@@ -1108,6 +1136,7 @@ async function start() {
   camState.state = 'auto'; camState.restarts = 0; camState.hint = ''; camState.lightKind = '';
   camState.baseline = 0; camState.darkStreak = 0; camState.lastCheck = 0; camState.restarting = false;
   elapsed = 0; lightGate = 'unknown'; lastFrameNow = performance.now() / 1000;
+  DETECT.runs = 0; DETECT.lastMs = 0; DETECT.lastRunAt = 0;
   DIAG.lines = []; DIAG.autoOpened = false; DIAG.open = true; diagLog('start ' + JSON.stringify(stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {}).slice(0, 140));
   t0 = performance.now() / 1000;
   setCamUI('auto', '');
@@ -1187,6 +1216,7 @@ function renderResult(a) {
 
 $('btn-relock').addEventListener('click', () => { if (running) { camState.restarts = 0; restartCamera('manual'); } });
 $('btn-diag').addEventListener('click', () => toggleDiag());
+$('btn-detect').addEventListener('click', () => toggleDetect());
 $('btn-start').addEventListener('click', start);
 $('btn-retry').addEventListener('click', () => { show('s-start'); });
 $('btn-back').addEventListener('click', () => show('s-start'));
@@ -1196,7 +1226,8 @@ window.addEventListener('resize', () => { fitCanvas(overlay); fitCanvas(wave); }
 if (location.search.includes('auto')) setTimeout(start, 300);
 if (location.search.includes('debug')) window.__demo = { renderResult, show, camState, setCamUI, restartCamera, lumStats, steadiness,
   get stream() { return stream; }, get elapsed() { return elapsed; }, get gate() { return lightGate; },
-  DIAG, toggleDiag };
+  DIAG, toggleDiag, DETECT, toggleDetect, shouldDetect,
+  setDetector(d) { detector = d; detectorState = d ? 'ready' : 'failed'; } };
 </script>
 </body>
 </html>
