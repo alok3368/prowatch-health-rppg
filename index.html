@@ -1176,6 +1176,14 @@ const NOTE_TEXT = {
 
 function renderResult(a) {
   const head = $('resultHead'), body = $('resultBody');
+  // Three different stories hide behind a dash: the number exists but the
+  // signal was not steady enough for us to trust it (withheld), or nothing
+  // could be computed at all. Say which, instead of one silent dash.
+  const hrvWithheld = a.rmssd === null && a.rmssdRaw !== null && a.rmssdRaw !== undefined;
+  const hrvNote = hrvWithheld
+    ? '<p class="muted" style="margin:8px 0 0">HRV इस बार नहीं निकला — सिग्नल उतना स्थिर नहीं था। अच्छी रोशनी में एक बार और लेने पर आम तौर पर आ जाता है।</p>'
+    : '';
+  const hrvCaveat = hrvWithheld ? '' : '<div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>';
   const lockLine = cameraLineHtml();
   const lockExtra = cameraExtraHtml();
   const notes = (a.notes || []).filter(n => n !== 'not_locked');
@@ -1210,7 +1218,8 @@ function renderResult(a) {
   body.innerHTML = `${stats}
     ${good ? '' : '<div class="banner warn">यह नंबर कमज़ोर सिग्नल से बना है। अंदाज़े से ±10 bpm तक अलग हो सकता है। भरोसे के लिए दोबारा लें — अच्छी रोशनी में, फ़ोन टिकाकर।</div>'}
     ${noteLine}
-    <div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>
+    ${hrvNote}
+    ${hrvCaveat}
     <p class="muted" style="margin-top:8px">${lockLine}</p>${lockExtra}`;
 }
 
