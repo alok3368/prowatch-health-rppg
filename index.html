@@ -66,6 +66,8 @@
   .chip.lock.failed { background:#3a1c1f; color:#ffb4b4; border-color:#5a2429; }
   .chip.lock.failed .lockdot { background:#ff6b6b; }
   .chip.lock.unsupported { background:#222b35; color:#c3ccd6; border-color:#2f3a46; }
+  .chip.lock.light { background:#3a1c1f; color:#ffc9c9; border-color:#5a2429; }
+  .chip.lock.light .lockdot { background:#ff6b6b; animation:lockpulse 1.2s infinite; }
   .chip.lock.unsupported .lockdot { background:#8b95a1; }
   @keyframes lockpulse { 0%,100% { opacity:1 } 50% { opacity:.3 } }
   .linkbtn { width:auto; min-height:0; padding:6px 11px; font-size:13.5px; font-weight:600; background:transparent; color:#8fd3ff; border:1px solid #24303d; border-radius:10px; }
@@ -828,17 +830,43 @@ function liveQuality() {
   return 'good';
 }
 
+let lastFrameNow = 0, elapsed = 0, lightGate = 'unknown';
+
 function tick() {
   if (!running) return;
   const now = performance.now() / 1000;
-  const t = now - t0;
-  if (t >= DURATION) { finish(); return; }
+  const dt = Math.min(0.25, Math.max(0, now - lastFrameNow));
+  lastFrameNow = now;
 
   offCtx.drawImage(video, 0, 0, SAMPLE_W, SAMPLE_H);
   if (detector && frameCount % 5 === 0) detBox = detectBox();
   box = detBox || FALLBACK_BOX;
   const rgb = sampleRGB(box);
-  if (rgb) {
+  frameCount++;
+  if (!rgb || video.readyState < 2) { rafId = requestAnimationFrame(tick); return; }
+
+  // Light gate. A frame this dark (or this blown out) cannot carry a pulse, so
+  // nothing is recorded and the 45 s clock does not move until it is usable.
+  const faceLum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+  const gate = faceLum < LIGHT_FLOOR ? 'dark' : faceLum > LIGHT_CEIL ? 'bright' : 'ok';
+  if (gate !== lightGate) {
+    lightGate = gate;
+    if (gate === 'ok') {
+      lockState.locked = false; lockState.modes = {}; lockState.before = null; lockState.after = null;
+      lockState.appliedAt = 0; lockState.verified = false; lockState.settleFrom = elapsed;
+      setLockState('settling', '');
+    } else {
+      if (lockState.locked) unlockCamera(stream);
+      lockState.locked = false; lockState.modes = {}; lockState.lightKind = gate;
+      setLockState('light', gate === 'dark' ? LIGHT_HINT.dark : LIGHT_HINT.bright);
+    }
+  }
+  window.__light = { gate: gate, faceLum: Math.round(faceLum), elapsed: Math.round(elapsed * 10) / 10 };
+
+  let t = elapsed;
+  if (gate === 'ok') {
+    elapsed += dt;
+    t = elapsed;
     samples.t.push(t); samples.r.push(rgb.r); samples.g.push(rgb.g); samples.b.push(rgb.b);
     samples.face.push(detBox); samples.lum.push(rgb.lum);
     const rois = rgb.rois || [];
@@ -847,18 +875,28 @@ function tick() {
       samples.rois[k].push({ r: src.r, g: src.g, b: src.b });
     }
   }
-  frameCount++;
+  if (t >= DURATION) { finish(); return; }
 
-  // camera lock: let the picture settle, then freeze exposure / white balance / focus
-  if (lockState.state === 'idle' && t >= 0.5) { lockState.state = 'settling'; lockState.settleFrom = 0.5; setLockUI(); }
-  if (lockState.state === 'settling' && t - (lockState.settleFrom || 0) >= 1.5) {
-    const st = lumStats(t - 0.9, t);
-    const faceOk = detectorState !== 'ready' || !!detBox;
-    const steady = !!(st && st.cv < 0.02 && st.mean > 26 && st.mean < 235 && faceOk);
-    if (steady || t - (lockState.settleFrom || 0) >= 3.0) doLock();
+  if (gate === 'ok') {
+    // camera lock: let the picture settle, then freeze exposure / white balance / focus
+    if (lockState.state === 'idle' && t >= 0.5) { lockState.settleFrom = 0.5; setLockState('settling', ''); }
+    if (lockState.state === 'settling' && t - (lockState.settleFrom || 0) >= 1.5) {
+      const st = lumStats(t - 0.9, t);
+      const faceOk = detectorState !== 'ready' || !!detBox;
+      const steady = !!(st && st.cv < 0.02 && faceOk);
+      if (steady || t - (lockState.settleFrom || 0) >= 3.0) doLock();
+    }
+    if (lockState.locked && !lockState.verified && lockState.appliedAt && t >= lockState.appliedAt + 1.6) verifyLock();
   }
-  if (lockState.locked && !lockState.verified && lockState.appliedAt && t >= lockState.appliedAt + 1.6) verifyLock();
-  const q = liveQuality();
+  // Watchdog: an attempt must reach a definite answer quickly. "लॉक हो रहा है…"
+  // may never be the state the user is left looking at.
+  if ((lockState.state === 'settling' || lockState.state === 'locking') && now - (lockState.stateSince || 0) > 4.0) {
+    const held = Object.keys(lockState.modes || {}).filter(k => lockState.modes[k]).length;
+    lockState.locked = held > 0;
+    setLockState(held ? 'partial' : 'failed', held ? LOCK_HINT.partial : LOCK_HINT.failed);
+  }
+
+  const q = gate === 'ok' ? liveQuality() : 'wait';
   drawOverlay(q === 'good' ? 'good' : q === 'wait' ? 'wait' : 'warn');
   if (t - lastWaveAt > 0.35 && samples.t.length > 60) {
     lastWaveAt = t;
@@ -872,8 +910,10 @@ function tick() {
   const left = Math.max(0, DURATION - t);
   $('timer').textContent = Math.ceil(left);
   $('barfill').style.width = ((t / DURATION) * 100).toFixed(1) + '%';
-  $('sigdot').style.background = q === 'good' ? '#3ddc97' : q === 'wait' ? '#39424e' : '#ffd166';
+  $('sigdot').style.background = gate !== 'ok' ? '#ff6b6b' : q === 'good' ? '#3ddc97' : q === 'wait' ? '#39424e' : '#ffd166';
   setStatus(
+    gate === 'dark' ? 'रोशनी बढ़ाएँ — 45 सेकंड अभी शुरू नहीं हुए' :
+    gate === 'bright' ? 'तेज़ रोशनी से हटें — 45 सेकंड अभी शुरू नहीं हुए' :
     q === 'good' ? 'सिग्नल ठीक है — स्थिर रहें' :
     q === 'moving' ? 'फ़ोन या चेहरा हिल रहा है — स्थिर रहें' :
     q === 'noface' ? 'चेहरा बॉक्स में रखें' :
@@ -887,10 +927,12 @@ function tick() {
 // ---- camera lock -----------------------------------------------------------
 // The pulse lives in a colour change of well under 1%. A camera that keeps
 // correcting exposure, white balance or focus wipes it out, which is why the
-// demo kept saying "कैमरा लॉक: नहीं". So: let the picture settle for ~1.5 s,
-// then ask the track to freeze those controls at the values in force at that
-// moment, verify that the phone really took them, and measure whether the
-// brightness actually went quiet afterwards.
+// demo kept saying "कैमरा लॉक: नहीं". So: wait for a usable, steady picture,
+// freeze those controls at the values in force at that moment, verify that the
+// phone really took them, and give back any control that spoiled the picture.
+
+const LIGHT_FLOOR = 35;   // mean face luminance below this is not usable for rPPG
+const LIGHT_CEIL = 232;   // ...and above this the face is blown out
 
 const LOCK_NAME = { exposure: 'एक्सपोज़र', wb: 'व्हाइट बैलेंस', focus: 'फ़ोकस' };
 const LOCK_LABEL = {
@@ -901,31 +943,46 @@ const LOCK_LABEL = {
   partial: 'कैमरा लॉक: आधा',
   failed: 'कैमरा लॉक नहीं टिका',
   unsupported: 'इस फ़ोन पर लॉक सपोर्ट नहीं',
+  light: 'रोशनी कम — माप रुका',
 };
 const LOCK_HINT = {
   unsupported: 'इस फ़ोन पर एक्सपोज़र/रंग/फ़ोकस लॉक का विकल्प नहीं — रोशनी बदलने पर नंबर ±10 bpm तक हिल सकता है।',
   failed: 'फ़ोन ने लॉक माँग नहीं मानी — रोशनी खुद बदलती रहेगी, नाप कमज़ोर पड़ सकती है।',
   partial: 'कुछ ही हिस्सा लॉक हुआ — बची रोशनी बदल सकती है, नंबर थोड़ा हिल सकता है।',
 };
+const LIGHT_HINT = {
+  dark: 'कमरा अंधेरा है — लाइट जलाएँ या खिड़की/दीपक के सामने बैठें। रोशनी आते ही माप अपने आप शुरू होगा।',
+  bright: 'बहुत तेज़ सीधी रोशनी है — उससे हटकर बैठें, फिर माप अपने आप शुरू होगा।',
+};
 const LOCK_MEANING = {
   unsupported: 'इस फ़ोन या ब्राउज़र में कैमरा के एक्सपोज़र, व्हाइट बैलेंस या फ़ोकस लॉक करने का विकल्प नहीं है (iPhone पर Safari में आम तौर पर नहीं मिलता)। नाप फिर भी होगी, पर रोशनी या रंग बदलने पर नंबर ±10 bpm तक हिल सकता है।',
   failed: 'कैमरा लॉक नहीं टिका — फ़ोन अपनी रोशनी और रंग खुद बदलता रहा। इस हालत में नंबर कमज़ोर पड़ सकता है, इसलिए इसे अनुमान ही मानें।',
   partial: 'कैमरा का कुछ हिस्सा ही लॉक हुआ। जो बच गया (रोशनी या रंग) वह बीच में बदल सकता है, इसलिए नंबर थोड़ा हिल सकता है।',
+  light: 'रोशनी इतनी कम थी कि माप शुरू ही नहीं हुआ — जो नंबर दिख रहा है वह इसी हालत का है।',
 };
 
 const lockState = {
-  state: 'idle',       // idle | settling | locking | locked | partial | failed | unsupported
+  state: 'idle',       // idle | settling | locking | locked | partial | failed | unsupported | light
   locked: false,
   modes: {},           // { exposure: bool, wb: bool, focus: bool }
   groups: [],          // which controls this device lets us freeze
   pins: { exposure: ['exposureTime', 'iso', 'exposureCompensation'], wb: ['colorTemperature'], focus: ['focusDistance'] },
   caps: {}, settings: {},
   before: null, after: null,   // brightness steadiness before / after the lock
-  appliedAt: 0, settleFrom: 0, verified: false,
-  hint: '', detail: '',
+  appliedAt: 0, settleFrom: 0, verified: false, stateSince: 0,
+  lightKind: '', hint: '', detail: '',
 };
+let lockGen = 0;
 
 const nowT = () => performance.now() / 1000 - t0;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+function setLockState(st, hint) {
+  lockState.state = st;
+  lockState.stateSince = performance.now() / 1000;
+  lockState.hint = hint || '';
+  setLockUI();
+}
 
 // Brightness steadiness over a time window: cv = spread as a share of the mean,
 // jitter = frame-to-frame change. A locked camera drives both towards zero.
@@ -944,6 +1001,15 @@ function lumStats(fromT, toT) {
   return { n: L.length, mean: m, cv: Math.sqrt(v / L.length) / Math.max(m, 1e-6), jitter: d / (L.length - 1) / Math.max(m, 1e-6) };
 }
 
+// One frame of face brightness, read straight off the video (not the sample
+// buffer), so a control can be judged the moment it is applied.
+function quickLum() {
+  if (!video || video.readyState < 2 || !video.videoWidth) return null;
+  offCtx.drawImage(video, 0, 0, SAMPLE_W, SAMPLE_H);
+  const s = sampleRGB(box || FALLBACK_BOX);
+  return s ? 0.299 * s.r + 0.587 * s.g + 0.114 * s.b : null;
+}
+
 function setLockUI() {
   const chip = $('lockchip'), label = $('locktext'), hint = $('lockhint'), btn = $('btn-relock');
   if (!chip || !label) return;
@@ -951,7 +1017,8 @@ function setLockUI() {
   chip.className = 'chip lock ' + st;
   const names = Object.keys(lockState.modes || {}).filter(k => lockState.modes[k]).map(k => LOCK_NAME[k]).join(', ');
   let text = LOCK_LABEL[st] || LOCK_LABEL.idle;
-  if (st === 'locked') text = `कैमरा लॉक: हाँ (${names})`;
+  if (st === 'light') text = lockState.lightKind === 'bright' ? 'तेज़ रोशनी — माप रुका' : 'रोशनी कम — माप रुका';
+  else if (st === 'locked') text = `कैमरा लॉक: हाँ (${names})`;
   else if (st === 'partial') text = `कैमरा लॉक: आधा (${names})`;
   label.textContent = text;
   if (hint) { hint.hidden = !lockState.hint; hint.textContent = lockState.hint || ''; }
@@ -985,13 +1052,35 @@ function pinValue(caps, key, value) {
   return null;
 }
 
+// No constraint call may hang: a promise that never settles used to leave the
+// chip stuck on "लॉक हो रहा है…" for the whole run.
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise.then(v => ({ ok: true, v })).catch(e => ({ ok: false, err: e })),
+    sleep(ms).then(() => ({ ok: false, timeout: true })),
+  ]);
+}
+
 async function applyGroup(track, g) {
   const c = {};
   c[g.modeKey] = 'manual';
-  try { await track.applyConstraints({ advanced: [c] }); } catch (e) { return { ok: false }; }
+  const before = quickLum();
+  const r1 = await withTimeout(track.applyConstraints({ advanced: [c] }), 450);
+  if (!r1.ok) return { ok: false, timeout: !!r1.timeout };
   let s = {};
   try { s = track.getSettings ? track.getSettings() : {}; } catch (e) {}
   if (s[g.modeKey] !== 'manual') return { ok: false, settings: s };
+  await sleep(140);
+  const after = quickLum();
+  const wasUsable = before === null || (before >= LIGHT_FLOOR && before <= LIGHT_CEIL);
+  const nowBad = after !== null && (after < LIGHT_FLOOR || after > LIGHT_CEIL);
+  if (wasUsable && nowBad) {
+    // This control made the picture unusable - give it back rather than record a black frame.
+    const back = {};
+    back[g.modeKey] = 'continuous';
+    await withTimeout(track.applyConstraints({ advanced: [back] }), 450);
+    return { ok: false, settings: s, spoiled: true };
+  }
   // Pin the numbers that were in force at the moment of locking, so the phone
   // cannot drift to a new exposure/colour temperature while we record.
   for (const k of (lockState.pins[g.key] || [])) {
@@ -999,42 +1088,43 @@ async function applyGroup(track, g) {
     if (v === null) continue;
     const pin = {};
     pin[k] = v;
-    try { await track.applyConstraints({ advanced: [pin] }); } catch (e) {}
+    await withTimeout(track.applyConstraints({ advanced: [pin] }), 350);
   }
   return { ok: true, settings: s };
 }
 
 async function doLock() {
+  const gen = ++lockGen;
   const track = stream && stream.getVideoTracks()[0];
-  if (!track || !track.applyConstraints || !track.getSettings) {
-    lockState.state = 'unsupported'; lockState.locked = false;
-    lockState.hint = LOCK_HINT.unsupported; setLockUI(); return;
-  }
-  if (!lockState.groups.length) {
-    lockState.state = 'unsupported'; lockState.locked = false;
-    lockState.hint = LOCK_HINT.unsupported; setLockUI(); return;
-  }
-  lockState.state = 'locking'; setLockUI();
-  lockState.before = lumStats(nowT() - 1.2, nowT());
+  if (!track || !track.applyConstraints || !track.getSettings) { setLockState('unsupported', LOCK_HINT.unsupported); return; }
+  if (!lockState.groups.length) { setLockState('unsupported', LOCK_HINT.unsupported); return; }
+  setLockState('locking', '');
+  lockState.before = lumStats(elapsed - 1.2, elapsed);
+  const deadline = performance.now() + 2600;
   const modes = {};
+  let spoiled = false;
   for (const g of lockState.groups) {
+    if (performance.now() > deadline) { modes[g.key] = false; continue; }
     const r = await applyGroup(track, g);
+    if (gen !== lockGen) return;             // the gate or a retry took over
     modes[g.key] = !!r.ok;
+    if (r.spoiled) spoiled = true;
     if (r.settings) lockState.settings = r.settings;
   }
   lockState.modes = modes;
-  lockState.appliedAt = nowT();
-  lockState.verified = false;
   const held = Object.keys(modes).filter(k => modes[k]).length;
   if (!held) {
-    lockState.state = 'failed'; lockState.locked = false;
-    lockState.hint = LOCK_HINT.failed;
-    setLockUI(); return;
+    lockState.locked = false;
+    setLockState('failed', spoiled ? 'लॉक करते ही तस्वीर काली हो गई, इसलिए कैमरा वापस ऑटो पर छोड़ दिया — रोशनी बढ़ाकर दोबारा लें।' : LOCK_HINT.failed);
+    return;
   }
   lockState.locked = true;
-  lockState.state = held === lockState.groups.length ? 'locked' : 'partial';
-  lockState.hint = held === lockState.groups.length ? '' : LOCK_HINT.partial;
-  setLockUI();
+  lockState.appliedAt = elapsed;
+  lockState.verified = false;
+  const partialHint = spoiled
+    ? 'एक्सपोज़र लॉक करते ही तस्वीर काली हो गई, इसलिए उसे ऑटो पर छोड़ दिया — बाकी लॉक हैं, पर रोशनी बदल सकती है।'
+    : LOCK_HINT.partial;
+  setLockState(held === lockState.groups.length ? 'locked' : 'partial', held === lockState.groups.length ? '' : partialHint);
 }
 
 // A second look, 1.6 s after the lock: did the phone keep it, and did the
@@ -1043,51 +1133,45 @@ async function verifyLock() {
   lockState.verified = true;
   const track = stream && stream.getVideoTracks()[0];
   if (!track || !lockState.locked) return;
+  const gen = lockGen;
   let s = {};
   try { s = track.getSettings ? track.getSettings() : {}; } catch (e) {}
   const reverted = lockState.groups.filter(g => lockState.modes[g.key] && s[g.modeKey] !== 'manual');
   const after = lumStats(lockState.appliedAt + 0.2, lockState.appliedAt + 1.5);
   lockState.after = after;
+  if (gen !== lockGen) return;
   const b = lockState.before;
-  const brightOut = after && (after.mean < 26 || after.mean > 235);
   const noisier = b && after && after.cv > Math.max(0.012, b.cv * 1.4) && (after.cv - b.cv) > 0.004;
-  if (brightOut) {
-    await unlockCamera(stream);
-    lockState.state = 'failed'; lockState.locked = false;
-    lockState.hint = after.mean < 26
-      ? 'लॉक के बाद तस्वीर बहुत अंधेरी हो गई — थोड़ी रोशनी बढ़ाकर दोबारा लें।'
-      : 'लॉक के बाद तस्वीर बहुत चमकीली हो गई — सीधी तेज़ रोशनी से हटकर बैठें।';
-  } else if (reverted.length) {
-    lockState.state = 'failed'; lockState.locked = false;
-    lockState.hint = 'फ़ोन ने लॉक वापस खोल दिया — नाप कमज़ोर पड़ सकती है।';
+  if (reverted.length) {
+    lockState.locked = false;
+    setLockState('failed', 'फ़ोन ने लॉक वापस खोल दिया — नाप कमज़ोर पड़ सकती है।');
   } else if (noisier) {
-    lockState.state = 'partial';
-    lockState.hint = 'लॉक के बाद भी रोशनी हिली — फ़ोन टिकाकर रखें, या “फिर से लॉक करें” दबाएँ।';
+    setLockState('partial', 'लॉक के बाद भी रोशनी हिली — फ़ोन टिकाकर रखें, या “फिर से लॉक करें” दबाएँ।');
+  } else {
+    setLockUI();
   }
-  setLockUI();
 }
 
 async function unlockCamera(stream) {
   const track = stream && stream.getVideoTracks()[0];
   if (!track || !track.applyConstraints) return;
-  try { await track.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous', focusMode: 'continuous' }] }); } catch (e) {}
+  await withTimeout(track.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous', focusMode: 'continuous' }] }), 500);
   lockState.locked = false;
 }
 
 // Manual retry from the live screen: give the camera back its automatic
 // controls, then settle and lock again from scratch.
 async function relock() {
+  lockGen++;
   await unlockCamera(stream);
-  lockState.state = 'settling';
   lockState.locked = false;
   lockState.verified = false;
   lockState.modes = {};
   lockState.before = null;
   lockState.after = null;
   lockState.appliedAt = 0;
-  lockState.settleFrom = nowT();
-  lockState.hint = '';
-  setLockUI();
+  lockState.settleFrom = elapsed;
+  setLockState(lightGate === 'ok' ? 'settling' : 'light', lightGate === 'ok' ? '' : (lightGate === 'dark' ? LIGHT_HINT.dark : LIGHT_HINT.bright));
 }
 
 function lockLineHtml() {
@@ -1096,6 +1180,7 @@ function lockLineHtml() {
   if (st === 'locked') return `<span style="color:#7cf0b4">कैमरा लॉक: हाँ (${names})</span>`;
   if (st === 'partial') return `<span style="color:#ffd166">कैमरा लॉक: आधा (${names})</span>`;
   if (st === 'unsupported') return '<span style="color:#ffd166">कैमरा लॉक: इस फ़ोन पर सपोर्ट नहीं</span>';
+  if (st === 'light') return '<span style="color:#ff6b6b">कैमरा लॉक: रोशनी कम थी</span>';
   if (st === 'failed') return '<span style="color:#ff6b6b">कैमरा लॉक: नहीं</span>';
   return '<span style="color:#ffd166">कैमरा लॉक: नहीं हो पाया</span>';
 }
@@ -1127,12 +1212,13 @@ async function start() {
   samples = { t: [], r: [], g: [], b: [], face: [], lum: [], rois: [[], [], []] };
   frameCount = 0; detBox = null; box = null; lastBpm = 0; lastWaveAt = 0;
   fitCanvas(overlay);
-  lockState.state = 'idle'; lockState.locked = false; lockState.modes = {}; lockState.before = null; lockState.after = null;
-  lockState.appliedAt = 0; lockState.settleFrom = 0; lockState.verified = false; lockState.hint = ''; lockState.detail = '';
+  lockState.locked = false; lockState.modes = {}; lockState.before = null; lockState.after = null;
+  lockState.appliedAt = 0; lockState.settleFrom = 0; lockState.verified = false; lockState.lightKind = ''; lockState.detail = '';
   probeCamera(stream.getVideoTracks()[0]);
-  setLockUI();
-  initDetector();
+  elapsed = 0; lightGate = 'unknown'; lastFrameNow = performance.now() / 1000; lockGen++;
   t0 = performance.now() / 1000;
+  setLockState('idle', '');
+  initDetector();
   running = true;
   rafId = requestAnimationFrame(tick);
 }
@@ -1214,7 +1300,8 @@ $('btn-stop').addEventListener('click', () => { if (running) { running = false; 
 window.addEventListener('resize', () => { fitCanvas(overlay); fitCanvas(wave); });
 
 if (location.search.includes('auto')) setTimeout(start, 300);
-if (location.search.includes('debug')) window.__demo = { renderResult, show, lockState, setLockUI, doLock, verifyLock, probeCamera, lumStats, get stream() { return stream; } };
+if (location.search.includes('debug')) window.__demo = { renderResult, show, lockState, setLockUI, doLock, verifyLock, probeCamera, lumStats, relock,
+  get stream() { return stream; }, get elapsed() { return elapsed; }, get gate() { return lightGate; } };
 </script>
 </body>
 </html>
