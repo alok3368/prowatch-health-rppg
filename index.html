@@ -73,6 +73,7 @@
   .linkbtn { width:auto; min-height:0; padding:6px 11px; font-size:13.5px; font-weight:600; background:transparent; color:#8fd3ff; border:1px solid #24303d; border-radius:10px; }
   .linkbtn:active { transform:scale(.98); }
   .lockhint { font-size:13px; line-height:1.5; color:#a7b0ba; margin:6px 0 2px; }
+  .diag { font:11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; color:#9fb0c0; background:#0a0e13; border:1px solid #24303d; border-radius:10px; padding:8px 9px; margin:6px 0 2px; max-height:190px; overflow:auto; white-space:pre-wrap; word-break:break-word; }
   footer { max-width:520px; margin:0 auto; padding:10px 18px 18px; font-size:12.5px; line-height:1.5; color:#7d8794; }
   code { font-size:12px; color:#9aa5b1; word-break:break-all; }
 </style>
@@ -99,8 +100,10 @@
     <div id="lockrow">
       <span id="lockchip" class="chip lock idle"><span class="lockdot"></span><span id="locktext">कैमरा लॉक: तैयार</span></span>
       <button id="btn-relock" class="linkbtn" type="button" hidden>फिर से लॉक करें</button>
+      <button id="btn-diag" class="linkbtn" type="button">जानकारी</button>
     </div>
     <div id="lockhint" class="lockhint" hidden></div>
+    <pre id="diag" class="diag" hidden></pre>
     <div id="status">कैमरा खुल रहा है…</div>
     <canvas id="wave"></canvas>
     <div id="liveBpm"></div>
@@ -850,6 +853,8 @@ function tick() {
   const faceLum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
   const gate = faceLum < LIGHT_FLOOR ? 'dark' : faceLum > LIGHT_CEIL ? 'bright' : 'ok';
   if (gate !== lightGate) {
+    diagLog('gate ' + lightGate + ' -> ' + gate + ' faceLum=' + Math.round(faceLum) + ' frameLum=' + Math.round(rgb.lum));
+    if (gate !== 'ok' && !DIAG.autoOpened) { DIAG.autoOpened = true; toggleDiag(true); }
     lightGate = gate;
     if (gate === 'ok') {
       lockState.locked = false; lockState.modes = {}; lockState.before = null; lockState.after = null;
@@ -921,8 +926,55 @@ function tick() {
     q === 'weak' ? 'रोशनी ठीक करें, चेहरा सीधा रखें' : 'स्थिर रहें…'
   );
   $('liveBpm').textContent = q === 'good' && lastBpm ? `अभी का अनुमान: ${Math.round(lastBpm)} bpm` : '';
+  if (DIAG.open && frameCount % 20 === 0) renderDiag();
 
   rafId = requestAnimationFrame(tick);
+}
+
+// ---- diagnostics -----------------------------------------------------------
+// A live record of what the camera says and what we asked it to do, so a dark
+// frame can be traced to a call instead of guessed at. Shown with "जानकारी",
+// and opened automatically the moment the light gate trips.
+const DIAG = { lines: [], open: false, autoOpened: false };
+
+function diagLog(msg) {
+  const t = (performance.now() / 1000 - (t0 || performance.now() / 1000)).toFixed(1);
+  DIAG.lines.push('+' + t + 's ' + msg);
+  if (DIAG.lines.length > 60) DIAG.lines.shift();
+  if (DIAG.open) renderDiag();
+}
+
+function trackFacts() {
+  const tr = stream && stream.getVideoTracks()[0];
+  if (!tr) return 'track: none';
+  let s = {}, c = {};
+  try { s = tr.getSettings ? tr.getSettings() : {}; } catch (e) {}
+  try { c = tr.getCapabilities ? tr.getCapabilities() : {}; } catch (e) {}
+  const f = (v) => (v === undefined ? '-' : String(v));
+  return 'track: expo=' + f(s.exposureMode) + ' et=' + f(s.exposureTime) + ' iso=' + f(s.iso) +
+    ' wb=' + f(s.whiteBalanceMode) + ' ct=' + f(s.colorTemperature) +
+    ' focus=' + f(s.focusMode) + ' fd=' + f(s.focusDistance) + '\n' +
+    'caps: expo=' + JSON.stringify(c.exposureMode || null) + ' wb=' + JSON.stringify(c.whiteBalanceMode || null) +
+    ' focus=' + JSON.stringify(c.focusMode || null) + '\n' +
+    'video: ' + (video.videoWidth || 0) + 'x' + (video.videoHeight || 0) + ' rs=' + video.readyState +
+    ' paused=' + video.paused + ' filter=' + (getComputedStyle(video).filter || 'none') +
+    ' opacity=' + getComputedStyle(video).opacity + '\n' +
+    'lum: face=' + (window.__light ? window.__light.faceLum : '-') + ' gate=' + lightGate +
+    ' state=' + lockState.state + ' t=' + elapsed.toFixed(1);
+}
+
+function renderDiag() {
+  const el = $('diag');
+  if (!el) return;
+  el.hidden = !DIAG.open;
+  if (!DIAG.open) return;
+  el.textContent = trackFacts() + '\n-- log --\n' + DIAG.lines.slice(-14).join('\n');
+  el.scrollTop = el.scrollHeight;
+}
+
+function toggleDiag(force) {
+  DIAG.open = force === undefined ? !DIAG.open : !!force;
+  renderDiag();
 }
 
 // ---- camera lock -----------------------------------------------------------
@@ -980,6 +1032,7 @@ const nowT = () => performance.now() / 1000 - t0;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 function setLockState(st, hint) {
+  if (st !== lockState.state) diagLog('state ' + lockState.state + ' -> ' + st + (hint ? ' (' + hint.slice(0, 28) + ')' : ''));
   lockState.state = st;
   lockState.stateSince = performance.now() / 1000;
   lockState.hint = hint || '';
@@ -1045,6 +1098,7 @@ function probeCamera(track) {
   lockState.caps = caps;
   lockState.settings = settings;
   lockState.groups = groups;
+  diagLog('probe: groups=' + JSON.stringify(groups.map(g => g.key)) + ' settings=' + JSON.stringify(settings).slice(0, 140));
   return groups;
 }
 
@@ -1075,9 +1129,12 @@ function frameBad(lum) {
 async function releaseGroup(track, g) {
   const back = {};
   back[g.modeKey] = 'continuous';
-  await withTimeout(track.applyConstraints({ advanced: [back] }), 500);
+  const rb = await withTimeout(track.applyConstraints({ advanced: [back] }), 500);
+  diagLog('revert ' + JSON.stringify(back) + ' -> ' + (rb.ok ? 'ok' : 'timeout') + ' lum=' + Math.round(quickLum() || 0));
   await sleep(400);
-  return quickLum();
+  const rec = quickLum();
+  diagLog('  recovered lum=' + Math.round(rec || 0));
+  return rec;
 }
 
 // Give the camera all its automatic controls back. Called on every light-gate
@@ -1086,9 +1143,12 @@ async function releaseGroup(track, g) {
 async function releaseAll(track) {
   const t = track || (stream && stream.getVideoTracks()[0]);
   if (!t || !t.applyConstraints) return null;
-  await withTimeout(t.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous', focusMode: 'continuous' }] }), 600);
+  const rr = await withTimeout(t.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous', focusMode: 'continuous' }] }), 600);
+  diagLog('releaseAll (applied=' + JSON.stringify(lockState.modes) + ') -> ' + (rr.ok ? 'ok' : 'timeout') + ' lum=' + Math.round(quickLum() || 0));
   await sleep(300);
-  return quickLum();
+  const rl = quickLum();
+  diagLog('  after release lum=' + Math.round(rl || 0));
+  return rl;
 }
 
 async function applyGroup(track, g) {
@@ -1096,12 +1156,14 @@ async function applyGroup(track, g) {
   c[g.modeKey] = 'manual';
   const before = quickLum();
   const r1 = await withTimeout(track.applyConstraints({ advanced: [c] }), 450);
+  diagLog('apply ' + JSON.stringify(c) + ' -> ' + (r1.ok ? 'ok' : r1.timeout ? 'timeout' : 'error') + ' lum=' + Math.round(quickLum() || 0));
   if (!r1.ok) return { ok: false, timeout: !!r1.timeout };
   let s = {};
   try { s = track.getSettings ? track.getSettings() : {}; } catch (e) {}
   if (s[g.modeKey] !== 'manual') return { ok: false, settings: s };
   await sleep(300);                       // the sensor needs a moment to react
   const after = quickLum();
+  diagLog('  after 300ms lum=' + Math.round(after || 0) + ' mode=' + s[g.modeKey]);
   if (!frameBad(before) && frameBad(after)) {
     const recovered = await releaseGroup(track, g);
     return { ok: false, settings: s, spoiled: true, recovered: !frameBad(recovered) };
@@ -1113,7 +1175,8 @@ async function applyGroup(track, g) {
     if (v === null) continue;
     const pin = {};
     pin[k] = v;
-    await withTimeout(track.applyConstraints({ advanced: [pin] }), 350);
+    const rp = await withTimeout(track.applyConstraints({ advanced: [pin] }), 350);
+    diagLog('pin ' + JSON.stringify(pin) + ' -> ' + (rp.ok ? 'ok' : 'timeout') + ' lum=' + Math.round(quickLum() || 0));
   }
   await sleep(200);
   const pinned = quickLum();
@@ -1249,6 +1312,7 @@ async function start() {
   }
   video.srcObject = stream;
   try { await video.play(); } catch (e) {}
+  diagLog('getUserMedia ok: ' + JSON.stringify(stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {}).slice(0, 160));
   samples = { t: [], r: [], g: [], b: [], face: [], lum: [], rois: [[], [], []] };
   frameCount = 0; detBox = null; box = null; lastBpm = 0; lastWaveAt = 0;
   fitCanvas(overlay);
@@ -1256,6 +1320,7 @@ async function start() {
   lockState.appliedAt = 0; lockState.settleFrom = 0; lockState.verified = false; lockState.lightKind = ''; lockState.detail = '';
   probeCamera(stream.getVideoTracks()[0]);
   elapsed = 0; lightGate = 'unknown'; lastFrameNow = performance.now() / 1000; lockGen++;
+  DIAG.lines = []; DIAG.autoOpened = false; diagLog('start');
   t0 = performance.now() / 1000;
   setLockState('idle', '');
   initDetector();
@@ -1333,6 +1398,7 @@ function renderResult(a) {
 }
 
 $('btn-relock').addEventListener('click', () => { if (running) relock(); });
+$('btn-diag').addEventListener('click', () => toggleDiag());
 $('btn-start').addEventListener('click', start);
 $('btn-retry').addEventListener('click', () => { show('s-start'); });
 $('btn-back').addEventListener('click', () => show('s-start'));
@@ -1341,7 +1407,8 @@ window.addEventListener('resize', () => { fitCanvas(overlay); fitCanvas(wave); }
 
 if (location.search.includes('auto')) setTimeout(start, 300);
 if (location.search.includes('debug')) window.__demo = { renderResult, show, lockState, setLockUI, doLock, verifyLock, probeCamera, lumStats, relock,
-  get stream() { return stream; }, get elapsed() { return elapsed; }, get gate() { return lightGate; } };
+  get stream() { return stream; }, get elapsed() { return elapsed; }, get gate() { return lightGate; },
+  DIAG, toggleDiag };
 </script>
 </body>
 </html>
