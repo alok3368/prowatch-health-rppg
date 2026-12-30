@@ -89,7 +89,7 @@
     </ul>
     <div class="spacer"></div>
     <div class="banner warn" style="margin-bottom:12px"><strong>यह डेमो है, मेडिकल डिवाइस नहीं।</strong> किसी बीमारी का पता नहीं लगाता। नतीजा सिर्फ़ अनुमान है — डॉक्टर की सलाह का विकल्प नहीं।</div>
-    <p class="muted" style="margin:0 0 12px">मापना शुरू होते ही ऐप कैमरा अपने आप लॉक कर देगा — एक्सपोज़र, व्हाइट बैलेंस और फ़ोकस। जिन फ़ोन में यह सुविधा नहीं है, वहाँ ऐप साफ़ बता देगा।</p>
+    <p class="muted" style="margin:0 0 12px">मापना शुरू होते ही ऐप कैमरा का रंग और फ़ोकस अपने आप लॉक कर देगा (जिन फ़ोन में यह सुविधा है)। रोशनी पर नज़र रखी जाएगी — अंधेरा हो तो माप शुरू ही नहीं होगा।</p>
     <button id="btn-start" type="button">कैमरा खोलें</button>
   </section>
 
@@ -856,9 +856,10 @@ function tick() {
       lockState.appliedAt = 0; lockState.verified = false; lockState.settleFrom = elapsed;
       setLockState('settling', '');
     } else {
-      if (lockState.locked) unlockCamera(stream);
+      lockGen++;
       lockState.locked = false; lockState.modes = {}; lockState.lightKind = gate;
       setLockState('light', gate === 'dark' ? LIGHT_HINT.dark : LIGHT_HINT.bright);
+      releaseAll(stream);          // whatever we did to the camera, undo it now
     }
   }
   window.__light = { gate: gate, faceLum: Math.round(faceLum), elapsed: Math.round(elapsed * 10) / 10 };
@@ -970,6 +971,7 @@ const lockState = {
   caps: {}, settings: {},
   before: null, after: null,   // brightness steadiness before / after the lock
   appliedAt: 0, settleFrom: 0, verified: false, stateSince: 0,
+  blocked: {},         // controls that spoiled the picture on this device; never retried automatically
   lightKind: '', hint: '', detail: '',
 };
 let lockGen = 0;
@@ -1032,8 +1034,12 @@ function probeCamera(track) {
   const caps = {}, settings = {};
   try { Object.assign(caps, track && track.getCapabilities ? track.getCapabilities() : {}); } catch (e) {}
   try { Object.assign(settings, track && track.getSettings ? track.getSettings() : {}); } catch (e) {}
+  // Exposure is deliberately NOT locked. On Android front cameras asking for
+  // exposureMode 'manual' drops the sensor to a low fixed exposure and the
+  // picture goes black - measured on Alok's phone, 2026-12-30. White balance
+  // and focus give most of the benefit without that risk, and the brightness
+  // steadiness check still catches exposure drift.
   const groups = [];
-  if (Array.isArray(caps.exposureMode) && caps.exposureMode.indexOf('manual') >= 0) groups.push({ key: 'exposure', modeKey: 'exposureMode' });
   if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.indexOf('manual') >= 0) groups.push({ key: 'wb', modeKey: 'whiteBalanceMode' });
   if (Array.isArray(caps.focusMode) && caps.focusMode.indexOf('manual') >= 0) groups.push({ key: 'focus', modeKey: 'focusMode' });
   lockState.caps = caps;
@@ -1061,6 +1067,30 @@ function withTimeout(promise, ms) {
   ]);
 }
 
+function frameBad(lum) {
+  return lum !== null && (lum < LIGHT_FLOOR || lum > LIGHT_CEIL);
+}
+
+// Put one control back on auto and wait long enough to see the picture recover.
+async function releaseGroup(track, g) {
+  const back = {};
+  back[g.modeKey] = 'continuous';
+  await withTimeout(track.applyConstraints({ advanced: [back] }), 500);
+  await sleep(400);
+  return quickLum();
+}
+
+// Give the camera all its automatic controls back. Called on every light-gate
+// trip, not only after a successful lock: a half-applied lock can be what made
+// the frame dark in the first place.
+async function releaseAll(track) {
+  const t = track || (stream && stream.getVideoTracks()[0]);
+  if (!t || !t.applyConstraints) return null;
+  await withTimeout(t.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous', focusMode: 'continuous' }] }), 600);
+  await sleep(300);
+  return quickLum();
+}
+
 async function applyGroup(track, g) {
   const c = {};
   c[g.modeKey] = 'manual';
@@ -1070,25 +1100,26 @@ async function applyGroup(track, g) {
   let s = {};
   try { s = track.getSettings ? track.getSettings() : {}; } catch (e) {}
   if (s[g.modeKey] !== 'manual') return { ok: false, settings: s };
-  await sleep(140);
+  await sleep(300);                       // the sensor needs a moment to react
   const after = quickLum();
-  const wasUsable = before === null || (before >= LIGHT_FLOOR && before <= LIGHT_CEIL);
-  const nowBad = after !== null && (after < LIGHT_FLOOR || after > LIGHT_CEIL);
-  if (wasUsable && nowBad) {
-    // This control made the picture unusable - give it back rather than record a black frame.
-    const back = {};
-    back[g.modeKey] = 'continuous';
-    await withTimeout(track.applyConstraints({ advanced: [back] }), 450);
-    return { ok: false, settings: s, spoiled: true };
+  if (!frameBad(before) && frameBad(after)) {
+    const recovered = await releaseGroup(track, g);
+    return { ok: false, settings: s, spoiled: true, recovered: !frameBad(recovered) };
   }
   // Pin the numbers that were in force at the moment of locking, so the phone
-  // cannot drift to a new exposure/colour temperature while we record.
+  // cannot drift to a new colour temperature or focus distance while we record.
   for (const k of (lockState.pins[g.key] || [])) {
     const v = pinValue(lockState.caps, k, lockState.settings[k]);
     if (v === null) continue;
     const pin = {};
     pin[k] = v;
     await withTimeout(track.applyConstraints({ advanced: [pin] }), 350);
+  }
+  await sleep(200);
+  const pinned = quickLum();
+  if (!frameBad(before) && frameBad(pinned)) {
+    const recovered = await releaseGroup(track, g);
+    return { ok: false, settings: s, spoiled: true, recovered: !frameBad(recovered) };
   }
   return { ok: true, settings: s };
 }
@@ -1097,34 +1128,42 @@ async function doLock() {
   const gen = ++lockGen;
   const track = stream && stream.getVideoTracks()[0];
   if (!track || !track.applyConstraints || !track.getSettings) { setLockState('unsupported', LOCK_HINT.unsupported); return; }
-  if (!lockState.groups.length) { setLockState('unsupported', LOCK_HINT.unsupported); return; }
+  const active = lockState.groups.filter(g => !lockState.blocked[g.key]);
+  if (!active.length) {
+    if (Object.keys(lockState.blocked).length) {
+      setLockState('failed', 'इस फ़ोन पर लॉक करते ही तस्वीर काली हो गई, इसलिए कैमरा वापस ऑटो पर छोड़ दिया — माप होगा, पर रोशनी बदलने पर नंबर थोड़ा हिल सकता है।');
+    } else {
+      setLockState('unsupported', LOCK_HINT.unsupported);
+    }
+    return;
+  }
   setLockState('locking', '');
   lockState.before = lumStats(elapsed - 1.2, elapsed);
   const deadline = performance.now() + 2600;
   const modes = {};
   let spoiled = false;
-  for (const g of lockState.groups) {
+  for (const g of active) {
     if (performance.now() > deadline) { modes[g.key] = false; continue; }
     const r = await applyGroup(track, g);
+    if (r.spoiled) { spoiled = true; lockState.blocked[g.key] = true; }   // remember it even if the gate took over mid-attempt
     if (gen !== lockGen) return;             // the gate or a retry took over
     modes[g.key] = !!r.ok;
-    if (r.spoiled) spoiled = true;
     if (r.settings) lockState.settings = r.settings;
   }
   lockState.modes = modes;
   const held = Object.keys(modes).filter(k => modes[k]).length;
   if (!held) {
     lockState.locked = false;
-    setLockState('failed', spoiled ? 'लॉक करते ही तस्वीर काली हो गई, इसलिए कैमरा वापस ऑटो पर छोड़ दिया — रोशनी बढ़ाकर दोबारा लें।' : LOCK_HINT.failed);
+    setLockState('failed', spoiled ? 'इस फ़ोन पर लॉक करते ही तस्वीर काली हो गई, इसलिए कैमरा वापस ऑटो पर छोड़ दिया — माप होगा, पर रोशनी बदलने पर नंबर थोड़ा हिल सकता है।' : LOCK_HINT.failed);
     return;
   }
   lockState.locked = true;
   lockState.appliedAt = elapsed;
   lockState.verified = false;
   const partialHint = spoiled
-    ? 'एक्सपोज़र लॉक करते ही तस्वीर काली हो गई, इसलिए उसे ऑटो पर छोड़ दिया — बाकी लॉक हैं, पर रोशनी बदल सकती है।'
+    ? 'एक कंट्रोल लॉक करते ही तस्वीर काली हो गई, इसलिए उसे वापस ऑटो पर छोड़ दिया — बाकी लॉक हैं।'
     : LOCK_HINT.partial;
-  setLockState(held === lockState.groups.length ? 'locked' : 'partial', held === lockState.groups.length ? '' : partialHint);
+  setLockState(held === active.length ? 'locked' : 'partial', held === active.length ? '' : partialHint);
 }
 
 // A second look, 1.6 s after the lock: did the phone keep it, and did the
@@ -1170,6 +1209,7 @@ async function relock() {
   lockState.before = null;
   lockState.after = null;
   lockState.appliedAt = 0;
+  lockState.blocked = {};
   lockState.settleFrom = elapsed;
   setLockState(lightGate === 'ok' ? 'settling' : 'light', lightGate === 'ok' ? '' : (lightGate === 'dark' ? LIGHT_HINT.dark : LIGHT_HINT.bright));
 }
