@@ -52,6 +52,32 @@
   .stat .k { font-size:12.5px; color:var(--ink2); }
   .stat .v { font-size:18px; font-weight:600; margin-top:2px; }
   #problems { margin:12px 0 0; padding-left:18px; color:#ffd0a6; font-size:15px; line-height:1.5; }
+  .chip.unsupported { background:#222b35; color:#c3ccd6; border-color:#2f3a46; }
+  /* camera lock */
+  #lockrow { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0 2px; }
+  .chip.lock { font-size:13.5px; padding:7px 11px; background:#1b2430; color:var(--ink2); border:1px solid #24303d; }
+  .chip.lock .lockdot { width:8px; height:8px; border-radius:50%; background:#6b7683; flex:none; }
+  .chip.lock.settling, .chip.lock.locking { background:#3a2f14; color:#ffd98a; border-color:#4a3a15; }
+  .chip.lock.settling .lockdot, .chip.lock.locking .lockdot { background:#ffd166; animation:lockpulse 1s infinite; }
+  .chip.lock.locked { background:#123726; color:#7cf0b4; border-color:#1c5a3c; }
+  .chip.lock.locked .lockdot { background:#3ddc97; }
+  .chip.lock.partial { background:#3a2f14; color:#ffd98a; border-color:#4a3a15; }
+  .chip.lock.partial .lockdot { background:#ffd166; }
+  .chip.lock.failed { background:#3a1c1f; color:#ffb4b4; border-color:#5a2429; }
+  .chip.lock.failed .lockdot { background:#ff6b6b; }
+  .chip.lock.unsupported { background:#222b35; color:#c3ccd6; border-color:#2f3a46; }
+  .chip.lock.auto { background:#12222f; color:#8fd3ff; border-color:#1e3a4d; }
+  .chip.lock.auto .lockdot { background:#4aa8ff; }
+  .chip.lock.restarting { background:#3a2f14; color:#ffd98a; border-color:#4a3a15; }
+  .chip.lock.restarting .lockdot { background:#ffd166; animation:lockpulse .8s infinite; }
+  .chip.lock.light { background:#3a1c1f; color:#ffc9c9; border-color:#5a2429; }
+  .chip.lock.light .lockdot { background:#ff6b6b; animation:lockpulse 1.2s infinite; }
+  .chip.lock.unsupported .lockdot { background:#8b95a1; }
+  @keyframes lockpulse { 0%,100% { opacity:1 } 50% { opacity:.3 } }
+  .linkbtn { width:auto; min-height:0; padding:6px 11px; font-size:13.5px; font-weight:600; background:transparent; color:#8fd3ff; border:1px solid #24303d; border-radius:10px; }
+  .linkbtn:active { transform:scale(.98); }
+  .lockhint { font-size:13px; line-height:1.5; color:#a7b0ba; margin:6px 0 2px; }
+  .diag { font:11px/1.35 ui-monospace, SFMono-Regular, Menlo, monospace; color:#9fb0c0; background:#0a0e13; border:1px solid #24303d; border-radius:10px; padding:8px 9px; margin:6px 0 2px; max-height:150px; overflow:auto; white-space:pre-wrap; word-break:break-word; }
   footer { max-width:520px; margin:0 auto; padding:10px 18px 18px; font-size:12.5px; line-height:1.5; color:#7d8794; }
   code { font-size:12px; color:#9aa5b1; word-break:break-all; }
 </style>
@@ -68,12 +94,21 @@
     </ul>
     <div class="spacer"></div>
     <div class="banner warn" style="margin-bottom:12px"><strong>यह डेमो है, मेडिकल डिवाइस नहीं।</strong> किसी बीमारी का पता नहीं लगाता। नतीजा सिर्फ़ अनुमान है — डॉक्टर की सलाह का विकल्प नहीं।</div>
+    <p class="muted" style="margin:0 0 12px">कैमरा पूरा ऑटो रहता है — ऐप उसकी सेटिंग बदलता नहीं। रोशनी पर नज़र रखी जाती है: अंधेरा हो तो माप रुक जाता है, और तस्वीर काली पड़े तो ऐप कैमरा खुद दोबारा खोल देता है।</p>
     <button id="btn-start" type="button">कैमरा खोलें</button>
   </section>
 
   <section id="s-live" class="screen">
     <div id="stage"><div class="mirror"><video id="cam" playsinline muted autoplay></video><canvas id="overlay"></canvas></div></div>
     <div id="topbar"><span id="timer">45</span><div id="bar"><div id="barfill"></div></div><span id="sigdot" style="width:10px;height:10px;border-radius:50%;background:#39424e"></span></div>
+    <div id="lockrow">
+      <span id="lockchip" class="chip lock auto"><span class="lockdot"></span><span id="locktext">कैमरा: पूरा ऑटो</span></span>
+      <button id="btn-relock" class="linkbtn" type="button" hidden>फिर से लॉक करें</button>
+      <button id="btn-detect" class="linkbtn" type="button">डिटेक्शन: चालू</button>
+      <button id="btn-diag" class="linkbtn" type="button">जानकारी</button>
+    </div>
+    <div id="lockhint" class="lockhint" hidden></div>
+    <pre id="diag" class="diag" hidden></pre>
     <div id="status">कैमरा खुल रहा है…</div>
     <canvas id="wave"></canvas>
     <div id="liveBpm"></div>
@@ -667,11 +702,36 @@ async function initDetector() {
 }
 
 let detErr = null, lastLandmarks = 0, detFails = 0;
+
+// Face detection is the heaviest thing on the page (MediaPipe, CPU). It only
+// has to place the box: run it at full rate for the first few seconds, then
+// sparsely, and let the switch on the panel turn it off entirely so the cause
+// of the dark frames can be proved on a real phone.
+const DETECT = { mode: 'auto', warmSeconds: 4, gapMs: 800, runs: 0, lastMs: 0, lastRunAt: 0 };
+
+function shouldDetect(t) {
+  if (!detector || DETECT.mode === 'off') return false;
+  if (t < DETECT.warmSeconds) return frameCount % 5 === 0;
+  return (performance.now() - DETECT.lastRunAt) > DETECT.gapMs;   // time-based, not frame-based
+}
+
+function toggleDetect() {
+  DETECT.mode = DETECT.mode === 'off' ? 'auto' : 'off';
+  diagLog('detect -> ' + DETECT.mode);
+  const b = $('btn-detect');
+  if (b) b.textContent = 'डिटेक्शन: ' + (DETECT.mode === 'off' ? 'बंद' : 'चालू');
+  renderDiag();
+}
 function detectBox() {
   if (!detector) return null;
   if (video.readyState < 2 || !video.videoWidth) return null;
+  const t0d = performance.now();
+  DETECT.lastRunAt = t0d;
   try {
     const res = detector.detectForVideo(video, performance.now());
+    DETECT.runs++;
+    DETECT.lastMs = Math.round(performance.now() - t0d);
+
     const pts = res && res.faceLandmarks && res.faceLandmarks[0];
     lastLandmarks = pts ? pts.length : 0;
     if (!pts || !pts.length) return null;
@@ -803,17 +863,41 @@ function liveQuality() {
   return 'good';
 }
 
+let lastFrameNow = 0, elapsed = 0, lightGate = 'unknown';
+
 function tick() {
   if (!running) return;
   const now = performance.now() / 1000;
-  const t = now - t0;
-  if (t >= DURATION) { finish(); return; }
+  const dt = Math.min(0.25, Math.max(0, now - lastFrameNow));
+  lastFrameNow = now;
 
   offCtx.drawImage(video, 0, 0, SAMPLE_W, SAMPLE_H);
-  if (detector && frameCount % 5 === 0) detBox = detectBox();
+  if (shouldDetect(elapsed)) detBox = detectBox();
   box = detBox || FALLBACK_BOX;
   const rgb = sampleRGB(box);
-  if (rgb) {
+  frameCount++;
+  if (!rgb || video.readyState < 2) { rafId = requestAnimationFrame(tick); return; }
+
+  // Light gate. A frame this dark (or this blown out) cannot carry a pulse, so
+  // nothing is recorded and the 45 s clock does not move until it is usable.
+  const faceLum = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+  const gate = faceLum < LIGHT_FLOOR ? 'dark' : faceLum > LIGHT_CEIL ? 'bright' : 'ok';
+  if (gate !== lightGate) {
+    diagLog('gate ' + lightGate + ' -> ' + gate + ' faceLum=' + Math.round(faceLum) + ' frameLum=' + Math.round(rgb.lum));
+    if (gate !== 'ok' && !DIAG.autoOpened) { DIAG.autoOpened = true; toggleDiag(true); }
+    lightGate = gate;
+    if (gate !== 'ok') setCamUI('light', LIGHT_HINT[gate], gate);
+    else setCamUI('auto', '');
+  }
+  window.__light = { gate: gate, faceLum: Math.round(faceLum), elapsed: Math.round(elapsed * 10) / 10 };
+
+  // Brightness watchdog: no constraint is ever applied, the stream is only reopened.
+  cameraWatch(faceLum, now);
+
+  let t = elapsed;
+  if (gate === 'ok') {
+    elapsed += dt;
+    t = elapsed;
     samples.t.push(t); samples.r.push(rgb.r); samples.g.push(rgb.g); samples.b.push(rgb.b);
     samples.face.push(detBox); samples.lum.push(rgb.lum);
     const rois = rgb.rois || [];
@@ -822,14 +906,9 @@ function tick() {
       samples.rois[k].push({ r: src.r, g: src.g, b: src.b });
     }
   }
-  frameCount++;
+  if (t >= DURATION) { finish(); return; }
 
-  if (lockState.locked && t > 2 && t < 2.4) {
-    const recent = samples.lum.slice(-30);
-    const m = recent.reduce((a, v) => a + v, 0) / Math.max(1, recent.length);
-    if (m < 28 || m > 232) unlockCamera(stream);
-  }
-  const q = liveQuality();
+  const q = gate === 'ok' ? liveQuality() : 'wait';
   drawOverlay(q === 'good' ? 'good' : q === 'wait' ? 'wait' : 'warn');
   if (t - lastWaveAt > 0.35 && samples.t.length > 60) {
     lastWaveAt = t;
@@ -843,50 +922,196 @@ function tick() {
   const left = Math.max(0, DURATION - t);
   $('timer').textContent = Math.ceil(left);
   $('barfill').style.width = ((t / DURATION) * 100).toFixed(1) + '%';
-  $('sigdot').style.background = q === 'good' ? '#3ddc97' : q === 'wait' ? '#39424e' : '#ffd166';
+  $('sigdot').style.background = gate !== 'ok' ? '#ff6b6b' : q === 'good' ? '#3ddc97' : q === 'wait' ? '#39424e' : '#ffd166';
   setStatus(
+    gate === 'dark' ? 'रोशनी बढ़ाएँ — 45 सेकंड अभी शुरू नहीं हुए' :
+    gate === 'bright' ? 'तेज़ रोशनी से हटें — 45 सेकंड अभी शुरू नहीं हुए' :
     q === 'good' ? 'सिग्नल ठीक है — स्थिर रहें' :
     q === 'moving' ? 'फ़ोन या चेहरा हिल रहा है — स्थिर रहें' :
     q === 'noface' ? 'चेहरा बॉक्स में रखें' :
     q === 'weak' ? 'रोशनी ठीक करें, चेहरा सीधा रखें' : 'स्थिर रहें…'
   );
   $('liveBpm').textContent = q === 'good' && lastBpm ? `अभी का अनुमान: ${Math.round(lastBpm)} bpm` : '';
+  if (DIAG.open && frameCount % 20 === 0) renderDiag();
 
   rafId = requestAnimationFrame(tick);
 }
 
-let lockState = { locked: false, detail: '' };
+// ---- diagnostics -----------------------------------------------------------
+// A live record of what the camera says and what we asked it to do, so a dark
+// frame can be traced to a call instead of guessed at. Shown with "जानकारी",
+// and opened automatically the moment the light gate trips.
+const DIAG = { lines: [], open: false, autoOpened: false };
 
-// Ask the camera to stop correcting exposure, white balance and focus while we record.
-// Those corrections cancel out the colour change the pulse lives in.
-async function lockCamera(stream) {
-  const track = stream.getVideoTracks()[0];
-  if (!track || !track.applyConstraints) { lockState = { locked: false, detail: 'unsupported' }; return; }
-  let caps = {}, settings = {};
-  try { caps = track.getCapabilities ? track.getCapabilities() : {}; } catch (e) {}
-  try { settings = track.getSettings ? track.getSettings() : {}; } catch (e) {}
-  const want = {};
-  if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('manual')) {
-    want.exposureMode = 'manual';
-    if (typeof settings.exposureTime === 'number' && caps.exposureTime) want.exposureTime = settings.exposureTime;
-  }
-  if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) want.whiteBalanceMode = 'manual';
-  if (!Object.keys(want).length) { lockState = { locked: false, detail: 'no-manual-modes' }; return; }
-  const attempts = [want].concat(Object.keys(want).map(k => ({ [k]: want[k] })));
-  for (const attempt of attempts) {
-    try { await track.applyConstraints({ advanced: [attempt] }); } catch (e) {}
-    let after = {};
-    try { after = track.getSettings ? track.getSettings() : {}; } catch (e) {}
-    if (after.exposureMode === 'manual' || after.whiteBalanceMode === 'manual') { lockState = { locked: true, detail: '' }; return; }
-  }
-  lockState = { locked: false, detail: 'refused' };
+function diagLog(msg) {
+  const t = (performance.now() / 1000 - (t0 || performance.now() / 1000)).toFixed(1);
+  DIAG.lines.push('+' + t + 's ' + msg);
+  if (DIAG.lines.length > 60) DIAG.lines.shift();
+  if (DIAG.open) renderDiag();
 }
 
-async function unlockCamera(stream) {
-  const track = stream && stream.getVideoTracks()[0];
-  if (!track || !track.applyConstraints) return;
-  try { await track.applyConstraints({ advanced: [{ exposureMode: 'continuous', whiteBalanceMode: 'continuous' }] }); } catch (e) {}
-  lockState = { locked: false, detail: 'unlocked-too-dark-or-bright' };
+function trackFacts() {
+  const tr = stream && stream.getVideoTracks()[0];
+  if (!tr) return 'track: none';
+  let s = {}, c = {};
+  try { s = tr.getSettings ? tr.getSettings() : {}; } catch (e) {}
+  try { c = tr.getCapabilities ? tr.getCapabilities() : {}; } catch (e) {}
+  const f = (v) => (v === undefined ? '-' : String(v));
+  return 'track: expo=' + f(s.exposureMode) + ' et=' + f(s.exposureTime) + ' iso=' + f(s.iso) +
+    ' wb=' + f(s.whiteBalanceMode) + ' ct=' + f(s.colorTemperature) +
+    ' focus=' + f(s.focusMode) + ' fd=' + f(s.focusDistance) + '\n' +
+    'caps: expo=' + JSON.stringify(c.exposureMode || null) + ' wb=' + JSON.stringify(c.whiteBalanceMode || null) +
+    ' focus=' + JSON.stringify(c.focusMode || null) + '\n' +
+    'video: ' + (video.videoWidth || 0) + 'x' + (video.videoHeight || 0) + ' rs=' + video.readyState +
+    ' paused=' + video.paused + ' filter=' + (getComputedStyle(video).filter || 'none') +
+    ' opacity=' + getComputedStyle(video).opacity + '\n' +
+    'lum: face=' + (window.__light ? window.__light.faceLum : '-') + ' gate=' + lightGate +
+    ' state=' + camState.state + ' t=' + elapsed.toFixed(1) + ' restarts=' + camState.restarts +
+    ' fps=' + (samples && samples.t.length > 30 ? (samples.t.length / Math.max(0.1, samples.t[samples.t.length - 1] - samples.t[0])).toFixed(1) : '-') +
+    ' base=' + Math.round(camState.baseline) +
+    '\ndetect: ' + DETECT.mode + ' runs=' + DETECT.runs + ' last=' + DETECT.lastMs + 'ms box=' + (detBox ? 'yes' : 'fallback') +
+    ' detector=' + detectorState;
+}
+
+function renderDiag() {
+  const el = $('diag');
+  if (!el) return;
+  el.hidden = !DIAG.open;
+  if (!DIAG.open) return;
+  el.textContent = '-- log --\n' + DIAG.lines.slice(-12).join('\n') + '\n' + trackFacts();
+  el.scrollTop = el.scrollHeight;
+}
+
+function toggleDiag(force) {
+  DIAG.open = force === undefined ? !DIAG.open : !!force;
+  renderDiag();
+}
+
+// ---- camera supervisor -----------------------------------------------------
+// There is no camera lock any more, on purpose. On this device's front camera
+// any applyConstraints at all - exposure manual, white balance manual, even
+// asking for 'continuous' again - is followed by a dark frame a few seconds
+// later. It happens on the old live build too, which has no lock UI, so the
+// app now asks the camera for nothing and only reopens the stream when the
+// picture collapses.
+
+const LIGHT_FLOOR = 35;    // mean face luminance below this cannot carry a pulse
+const LIGHT_CEIL = 232;
+const VIDEO_CONSTRAINTS = { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } };
+const LIGHT_HINT = {
+  dark: 'कमरा अंधेरा है — लाइट जलाएँ या खिड़की/दीपक के सामने बैठें। रोशनी आते ही माप अपने आप शुरू होगा।',
+  bright: 'बहुत तेज़ सीधी रोशनी है — उससे हटकर बैठें, फिर माप अपने आप शुरू होगा।',
+};
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+const camState = {
+  state: 'auto',            // auto | light | restarting
+  restarts: 0, maxRestarts: 3,
+  hint: '', lightKind: '',
+  baseline: 0, darkStreak: 0, lastCheck: 0, restarting: false,
+  cvStart: null, cvEnd: null, faceLum: 0,
+};
+
+function setCamUI(state, hint, kind) {
+  if (state) camState.state = state;
+  camState.hint = hint || '';
+  if (kind !== undefined) camState.lightKind = kind;
+  const chip = $('lockchip'), label = $('locktext'), h = $('lockhint'), btn = $('btn-relock');
+  if (!chip || !label) return;
+  chip.className = 'chip lock ' + camState.state;
+  let text = 'कैमरा: पूरा ऑटो';
+  if (camState.state === 'restarting') text = 'कैमरा दोबारा खुल रहा है…';
+  else if (camState.state === 'light') text = camState.lightKind === 'bright' ? 'तेज़ रोशनी — माप रुका' : 'रोशनी कम — माप रुका';
+  if (camState.restarts) text += ' · रीसेट ' + camState.restarts;
+  label.textContent = text;
+  if (h) { h.hidden = !camState.hint; h.textContent = camState.hint || ''; }
+  if (btn) { btn.hidden = false; btn.textContent = 'कैमरा फिर से खोलें'; }
+}
+
+// Watchdog: mean face luminance every ~250 ms. If it collapses to under 40% of
+// the first good reading (or under the floor) twice in a row, the stream is
+// reopened and the measurement carries on by itself.
+function cameraWatch(faceLum, nowReal) {
+  camState.faceLum = faceLum;
+  if (camState.restarting) return;
+  if (nowReal - camState.lastCheck < 0.25) return;
+  camState.lastCheck = nowReal;
+  if (faceLum >= LIGHT_FLOOR) {
+    if (!camState.baseline || faceLum > camState.baseline) camState.baseline = faceLum;
+    camState.darkStreak = 0;
+    return;
+  }
+  camState.darkStreak++;
+  const floor = Math.max(LIGHT_FLOOR, camState.baseline * 0.4);
+  const collapsed = faceLum < floor;
+  if (collapsed && camState.darkStreak >= 2) {
+    if (camState.restarts < camState.maxRestarts) restartCamera('dark lum=' + Math.round(faceLum) + ' base=' + Math.round(camState.baseline));
+    else if (!camState.hint) setCamUI('light', 'कैमरा बार-बार काला हो रहा है — ऐप पूरा बंद करके, फ़ोन ठंडा करके दोबारा खोलें।', 'dark');
+  }
+}
+
+async function restartCamera(reason) {
+  if (camState.restarting) return;
+  camState.restarting = true;
+  camState.restarts++;
+  diagLog('restart #' + camState.restarts + ' (' + reason + ')');
+  setCamUI('restarting', '');
+  try { stopTracks(); } catch (e) {}
+  try { video.srcObject = null; } catch (e) {}
+  await sleep(300);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia(VIDEO_CONSTRAINTS);
+    video.srcObject = stream;
+    try { await video.play(); } catch (e) {}
+    diagLog('restart ok: ' + JSON.stringify(stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {}).slice(0, 130));
+  } catch (e) {
+    diagLog('restart failed: ' + (e && e.name) + ' ' + (e && e.message));
+  }
+  camState.darkStreak = 0;
+  camState.baseline = 0;
+  camState.restarting = false;
+  lastFrameNow = performance.now() / 1000;
+  setCamUI(lightGate === 'ok' ? 'auto' : 'light', lightGate === 'ok' ? '' : LIGHT_HINT[lightGate], lightGate);
+}
+
+function lumStats(fromT, toT) {
+  const L = [];
+  if (!samples) return null;
+  for (let i = 0; i < samples.t.length; i++) {
+    const t = samples.t[i];
+    if (t >= fromT && t <= toT) L.push(samples.lum[i]);
+  }
+  if (L.length < 6) return null;
+  const m = L.reduce((a, b) => a + b, 0) / L.length;
+  let v = 0;
+  for (let i = 0; i < L.length; i++) v += (L[i] - m) * (L[i] - m);
+  return { n: L.length, mean: m, cv: Math.sqrt(v / L.length) / Math.max(m, 1e-6) };
+}
+
+// Brightness steadiness over the first and last third of the take: the honest
+// stand-in for "was the light steady", now that nothing is locked.
+function steadiness() {
+  if (!samples || samples.t.length < 30) return { start: null, end: null };
+  const d = samples.t[samples.t.length - 1] - samples.t[0];
+  return {
+    start: lumStats(0, Math.max(1, d / 3)),
+    end: lumStats(Math.max(0, d * 2 / 3), d + 1),
+  };
+}
+
+function cameraLineHtml() {
+  const r = camState.restarts;
+  return `<span style="color:#8fd3ff">कैमरा: पूरा ऑटो (कोई लॉक नहीं)</span>` +
+    (r ? `<span style="color:#ffd166"> · कैमरा ${r} बार दोबारा खोला गया</span>` : '');
+}
+
+function cameraExtraHtml() {
+  const s = steadiness();
+  const parts = [];
+  if (s.start && s.end) parts.push(`रोशनी का उतार-चढ़ाव: शुरू में ${(s.start.cv * 100).toFixed(1)}%, अंत में ${(s.end.cv * 100).toFixed(1)}%`);
+  if (camState.restarts) parts.push(`कैमरा बीच में काला हुआ, इसलिए ऐप ने उसे ${camState.restarts} बार दोबारा खोला — वे सेकंड नाप में नहीं गिने गए।`);
+  return parts.map(p => `<p class="muted" style="margin:4px 0 0">${p}</p>`).join('');
 }
 
 async function start() {
@@ -904,12 +1129,18 @@ async function start() {
   }
   video.srcObject = stream;
   try { await video.play(); } catch (e) {}
+  diagLog('getUserMedia ok: ' + JSON.stringify(stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {}).slice(0, 160));
   samples = { t: [], r: [], g: [], b: [], face: [], lum: [], rois: [[], [], []] };
   frameCount = 0; detBox = null; box = null; lastBpm = 0; lastWaveAt = 0;
   fitCanvas(overlay);
-  lockCamera(stream);
-  initDetector();
+  camState.state = 'auto'; camState.restarts = 0; camState.hint = ''; camState.lightKind = '';
+  camState.baseline = 0; camState.darkStreak = 0; camState.lastCheck = 0; camState.restarting = false;
+  elapsed = 0; lightGate = 'unknown'; lastFrameNow = performance.now() / 1000;
+  DETECT.runs = 0; DETECT.lastMs = 0; DETECT.lastRunAt = 0;
+  DIAG.lines = []; DIAG.autoOpened = false; DIAG.open = true; diagLog('start ' + JSON.stringify(stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {}).slice(0, 140));
   t0 = performance.now() / 1000;
+  setCamUI('auto', '');
+  initDetector();
   running = true;
   rafId = requestAnimationFrame(tick);
 }
@@ -922,7 +1153,7 @@ function finish() {
   running = false;
   cancelAnimationFrame(rafId);
   stopTracks();
-  const result = analyseSamples(samples, { totalFrames: frameCount, faceMode: detectorState, rois: samples.rois, locked: lockState.locked });
+  const result = analyseSamples(samples, { totalFrames: frameCount, faceMode: detectorState, rois: samples.rois });
   renderResult(result);
   window.__result = result;
   document.title = result.ok ? `DONE ${Math.round(result.bpmPos)}` : `DONE retake`;
@@ -945,17 +1176,25 @@ const NOTE_TEXT = {
 
 function renderResult(a) {
   const head = $('resultHead'), body = $('resultBody');
-  const lockLine = lockState.locked
-    ? '<span style="color:#7cf0b4">कैमरा लॉक: हाँ</span>'
-    : '<span style="color:#ffd166">कैमरा लॉक: नहीं</span>';
+  // Three different stories hide behind a dash: the number exists but the
+  // signal was not steady enough for us to trust it (withheld), or nothing
+  // could be computed at all. Say which, instead of one silent dash.
+  const hrvWithheld = a.rmssd === null && a.rmssdRaw !== null && a.rmssdRaw !== undefined;
+  const hrvNote = hrvWithheld
+    ? '<p class="muted" style="margin:8px 0 0">HRV इस बार नहीं निकला — सिग्नल उतना स्थिर नहीं था। अच्छी रोशनी में एक बार और लेने पर आम तौर पर आ जाता है।</p>'
+    : '';
+  const hrvCaveat = hrvWithheld ? '' : '<div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>';
+  const lockLine = cameraLineHtml();
+  const lockExtra = cameraExtraHtml();
+  const notes = (a.notes || []).filter(n => n !== 'not_locked');
   const stats = `<div class="stats">
       <div class="stat"><div class="k">सिग्नल-शोर अनुपात</div><div class="v">${a.snrDb.toFixed(1)} dB</div></div>
       <div class="stat"><div class="k">दूसरा तरीक़ा (CHROM)</div><div class="v">${Math.round(a.bpmChrom)} bpm</div></div>
       <div class="stat"><div class="k">धड़कनें पकड़ीं</div><div class="v">${a.beats}</div></div>
       <div class="stat"><div class="k">HRV (RMSSD)</div><div class="v">${a.rmssd !== null ? a.rmssd + ' ms' : '—'}</div></div>
     </div>`;
-  const noteLine = (a.notes && a.notes.length)
-    ? `<p class="muted" style="margin-top:10px">${a.notes.map(n => NOTE_TEXT[n] || n).join(' ')}</p>`
+  const noteLine = (notes.length)
+    ? `<p class="muted" style="margin-top:10px">${notes.map(n => NOTE_TEXT[n] || n).join(' ')}</p>`
     : '';
 
   if (a.verdict === 'retake' || (!a.verdict && !a.ok)) {
@@ -968,7 +1207,7 @@ function renderResult(a) {
         <div class="stat"><div class="k">चेहरा दिखा</div><div class="v">${Math.round(a.coverage * 100)}%</div></div>
       </div>
       ${noteLine}
-      <p class="muted" style="margin-top:8px">${lockLine}</p>`;
+      <p class="muted" style="margin-top:8px">${lockLine}</p>${lockExtra}`;
     return;
   }
 
@@ -979,10 +1218,14 @@ function renderResult(a) {
   body.innerHTML = `${stats}
     ${good ? '' : '<div class="banner warn">यह नंबर कमज़ोर सिग्नल से बना है। अंदाज़े से ±10 bpm तक अलग हो सकता है। भरोसे के लिए दोबारा लें — अच्छी रोशनी में, फ़ोन टिकाकर।</div>'}
     ${noteLine}
-    <div class="banner">HRV कच्चा अनुमान है — 30 fps कैमरे पर यह ±20–40 ms तक गलत हो सकता है।</div>
-    <p class="muted" style="margin-top:8px">${lockLine}</p>`;
+    ${hrvNote}
+    ${hrvCaveat}
+    <p class="muted" style="margin-top:8px">${lockLine}</p>${lockExtra}`;
 }
 
+$('btn-relock').addEventListener('click', () => { if (running) { camState.restarts = 0; restartCamera('manual'); } });
+$('btn-diag').addEventListener('click', () => toggleDiag());
+$('btn-detect').addEventListener('click', () => toggleDetect());
 $('btn-start').addEventListener('click', start);
 $('btn-retry').addEventListener('click', () => { show('s-start'); });
 $('btn-back').addEventListener('click', () => show('s-start'));
@@ -990,7 +1233,10 @@ $('btn-stop').addEventListener('click', () => { if (running) { running = false; 
 window.addEventListener('resize', () => { fitCanvas(overlay); fitCanvas(wave); });
 
 if (location.search.includes('auto')) setTimeout(start, 300);
-if (location.search.includes('debug')) window.__demo = { renderResult, show };
+if (location.search.includes('debug')) window.__demo = { renderResult, show, camState, setCamUI, restartCamera, lumStats, steadiness,
+  get stream() { return stream; }, get elapsed() { return elapsed; }, get gate() { return lightGate; },
+  DIAG, toggleDiag, DETECT, toggleDetect, shouldDetect,
+  setDetector(d) { detector = d; detectorState = d ? 'ready' : 'failed'; } };
 </script>
 </body>
 </html>
